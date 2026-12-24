@@ -71,10 +71,12 @@ pub enum Msg {
     ToggleColumn { col: ExtraCol }
     ToggleSort { col: tagger.ops.SortCol }
     SelectRow { track_id: u64, cmd: bool, shift: bool, double_click: bool }
+    ClickTableAt { y: f32, cmd: bool, shift: bool, double_click: bool }
     SelectAllVisible
     MoveFocus { delta: i64, extend: bool }
     NarrowToEditable
     ScrollTable { dy: f32 }
+    WakeThumbs { seq: u64 }
     SplitterDrag { ev: ui.DragEvent }
     ToggleInspector
     SelectTab { idx: u64 }
@@ -144,11 +146,16 @@ pub struct AppState {
     pub show_col_key: bool = false
     pub show_col_dur: bool = false
 
-    // GPU image textures: active cover preview (520px) + bounded thumbnail cache (64px, cap 96)
+    // GPU image textures: active cover preview (520px) + bounded thumbnail cache (64px, cap 160)
+    pub cached_art_agg: tagger.ops.ArtAggregate = .None
     pub art_preview_id: Option<ui.ImageId> = .None
     pub art_preview_key: str = ""
     pub thumb_cache: Map<str, ui.ImageId> = Map.new()
     pub thumb_order: Vec<str> = []
+    pub failed_thumbs: Set<str> = Set.new()
+    pub scroll_cooldown: u8 = 0u8
+    pub thumb_wake_seq: u64 = 0u64
+    pub thumb_wake_pending: bool = false
 
     pub search_field: ui.TextField = ui.TextField {}
     pub palette_field: ui.TextField = ui.TextField {}
@@ -263,15 +270,14 @@ priv fn AppState.open_preview(mut s: AppState, mut cmds: ui.Cmds<Msg>, move p: t
 }
 
 pub fn art_fingerprint(pic: tagger.tag.Picture) -> str {
-    let n = pic.data.len()
-    let h0: u64 = if n > 0u64 { pic.data[0].to_u64() } else { 0u64 }
-    let h1: u64 = if n > 1u64 { pic.data[n / 2u64].to_u64() } else { 0u64 }
-    let h2: u64 = if n > 2u64 { pic.data[n - 1u64].to_u64() } else { 0u64 }
-    "${pic.mime}:${n}:${pic.width}x${pic.height}:${h0}:${h1}:${h2}"
+    tagger.tag.picture_fingerprint(pic)
 }
 
-priv fn decode_and_upload(mut win: ui.Window, bytes: [u8], max_side: u32) -> Option<ui.ImageId> needs { ui.WindowHost } {
+priv fn decode_and_upload(mut win: ui.Window, bytes: [u8], max_side: u32, max_bytes: u64) -> Option<ui.ImageId> needs { ui.WindowHost } {
+    if bytes.is_empty() || bytes.len() > max_bytes { return .None }
     let caps = image.Caps { max_pixels: 16_000_000u64, max_chunks: 8192u64 }
+    let .Some(hdr) = image.probe(bytes, caps) else { return .None }
+    if hdr.w == 0u32 || hdr.h == 0u32 || hdr.w > 6000u32 || hdr.h > 6000u32 { return .None }
     let .Ok(decoded) = try image.decode(bytes, caps) else { return .None }
     if decoded.w == 0u32 || decoded.h == 0u32 { return .None }
     let (tw, th) = if decoded.w <= max_side && decoded.h <= max_side {
@@ -288,13 +294,14 @@ priv fn decode_and_upload(mut win: ui.Window, bytes: [u8], max_side: u32) -> Opt
     } else {
         match try image.resize(decoded, tw, th) { .Ok(r) => r, .Err(_) => decoded }
     }
-    .Some(win.upload_image(img.pixels.view_of(), img.w.to_u64(), img.h.to_u64()))
+    let id = win.upload_image(img.pixels.view_of(), img.w.to_u64(), img.h.to_u64())
+    if id.is_none() { .None } else { .Some(id) }
 }
 
 priv fn ensure_thumb_uploaded(mut s: AppState, mut win: ui.Window, pic: tagger.tag.Picture) needs { ui.WindowHost } {
     let key = art_fingerprint(pic)
-    if s.thumb_cache.contains(key) { return }
-    if s.thumb_order.len() >= 96u64 {
+    if s.thumb_cache.contains(key) || s.failed_thumbs.contains(key) { return }
+    if s.thumb_order.len() >= 160u64 {
         let oldest = s.thumb_order[0].clone()
         let next_ord: Vec<str> = Vec.with_capacity(s.thumb_order.len() - 1u64)
         for k in 1..s.thumb_order.len() { next_ord.push(s.thumb_order[k].clone()) }
@@ -304,16 +311,19 @@ priv fn ensure_thumb_uploaded(mut s: AppState, mut win: ui.Window, pic: tagger.t
             let _ = s.thumb_cache.remove(oldest)
         }
     }
-    if decode_and_upload(mut win, pic.data.view_of(), 64u32) is .Some(id) {
+    if decode_and_upload(mut win, pic.data.view_of(), 64u32, 6_291_456u64) is .Some(id) {
         s.thumb_cache.insert(key.clone(), id)
         s.thumb_order.push(move key)
+    } else {
+        let _ = s.failed_thumbs.insert(move key)
     }
 }
 
 priv fn maybe_upload_pic(mut s: AppState, mut win: ui.Window, pic_opt: Option<tagger.tag.Picture>, mut uploaded: u64) needs { ui.WindowHost } {
-    if uploaded >= 8u64 { return }
+    if uploaded >= 2u64 { return }
     let .Some(pic) = pic_opt else { return }
-    if !s.thumb_cache.contains(art_fingerprint(pic)) {
+    let key = art_fingerprint(pic)
+    if !s.thumb_cache.contains(key) && !s.failed_thumbs.contains(key) {
         ensure_thumb_uploaded(mut s, mut win, pic)
         uploaded += 1u64
     }
@@ -327,15 +337,38 @@ priv fn clear_preview_texture(mut s: AppState, mut win: ui.Window) needs { ui.Wi
     s.art_preview_key = ""
 }
 
+priv fn AppState.has_pending_visible_thumbs(s: AppState) -> bool {
+    let at = s.vlist.shown()
+    let end = if at.end < s.ws.visible_ids.len() { at.end } else { s.ws.visible_ids.len() }
+    for i in at.first..end {
+        let .Some(idx) = s.ws.find_index(s.ws.visible_ids[i]) else { continue }
+        let t = s.ws.tracks[idx]
+        if t.staged.effective_front_art_key(t.saved) is .Some(key) {
+            if !s.thumb_cache.contains(key) && !s.failed_thumbs.contains(key) { return true }
+        }
+    }
+    false
+}
+
+priv fn AppState.schedule_thumb_wake(mut s: AppState, mut cmds: ui.Cmds<Msg>, delay_ms: i64) {
+    if !s.thumb_wake_pending {
+        s.thumb_wake_pending = true
+        cmds.after(std.time.millis(delay_ms), .WakeThumbs { seq: s.thumb_wake_seq })
+    }
+}
+
 /// Decodes and uploads active cover artwork (520px) and ONLY visible virtual-list row thumbnails.
 pub fn sync_cover_art_texture(mut s: AppState, mut win: ui.Window) needs { ui.WindowHost } {
-    match s.ws.aggregate_art() {
+    match s.cached_art_agg {
         .Shared { pic, .. } => {
             let key = art_fingerprint(pic)
-            if key != s.art_preview_key || s.art_preview_id.is_none() {
+            if key != s.art_preview_key {
                 clear_preview_texture(mut s, mut win)
-                s.art_preview_key = key
-                s.art_preview_id = decode_and_upload(mut win, pic.data.view_of(), 520u32)
+                s.art_preview_key = key.clone()
+                if !s.failed_thumbs.contains(key) {
+                    s.art_preview_id = decode_and_upload(mut win, pic.data.view_of(), 520u32, 20_971_520u64)
+                    if s.art_preview_id.is_none() { let _ = s.failed_thumbs.insert(move key) }
+                }
             }
         }
         .Mixed { sample, .. } => {
@@ -346,26 +379,48 @@ pub fn sync_cover_art_texture(mut s: AppState, mut win: ui.Window) needs { ui.Wi
         _ => clear_preview_texture(mut s, mut win)
     }
 
-    // Bounded thumbnail upload strictly for the currently realized VList slice (max 8 new decodes/frame)
+    // Never stall active trackpad/wheel scrolling with synchronous image decodes; WakeThumbs resumes when settled.
+    if s.scroll_cooldown > 0u8 { return }
+
+    // Bounded thumbnail upload strictly for the currently realized VList slice (max 2 new decodes/frame).
+    // Uses zero-copy key lookup first so cached rows NEVER clone Picture bytes!
     let uploaded: u64 = 0u64
     let at = s.vlist.shown()
     let end = if at.end < s.ws.visible_ids.len() { at.end } else { s.ws.visible_ids.len() }
     for i in at.first..end {
-        if uploaded >= 8u64 { break }
+        if uploaded >= 2u64 { break }
         let .Some(idx) = s.ws.find_index(s.ws.visible_ids[i]) else { continue }
         let t = s.ws.tracks[idx]
-        maybe_upload_pic(mut s, mut win, t.staged.effective_front_art(t.saved), mut uploaded)
-        if s.diff_open {
-            maybe_upload_pic(mut s, mut win, t.saved.front_picture(), mut uploaded)
+        if t.staged.effective_front_art_key(t.saved) is .Some(key) {
+            if !s.thumb_cache.contains(key) && !s.failed_thumbs.contains(key) {
+                maybe_upload_pic(mut s, mut win, t.staged.effective_front_art(t.saved), mut uploaded)
+            }
+        }
+        if s.diff_open && uploaded < 2u64 {
+            if t.saved.front_picture_key() is .Some(skey) {
+                if !s.thumb_cache.contains(skey) && !s.failed_thumbs.contains(skey) {
+                    maybe_upload_pic(mut s, mut win, t.saved.front_picture(), mut uploaded)
+                }
+            }
         }
     }
-    if s.diff_open && uploaded < 8u64 {
+    if s.diff_open && uploaded < 2u64 {
         for i in 0..s.ws.tracks.len() {
-            if uploaded >= 8u64 { break }
+            if uploaded >= 2u64 { break }
             let t = s.ws.tracks[i]
             if !t.is_modified() { continue }
-            maybe_upload_pic(mut s, mut win, t.staged.effective_front_art(t.saved), mut uploaded)
-            maybe_upload_pic(mut s, mut win, t.saved.front_picture(), mut uploaded)
+            if t.staged.effective_front_art_key(t.saved) is .Some(key) {
+                if !s.thumb_cache.contains(key) && !s.failed_thumbs.contains(key) {
+                    maybe_upload_pic(mut s, mut win, t.staged.effective_front_art(t.saved), mut uploaded)
+                }
+            }
+            if uploaded < 2u64 {
+                if t.saved.front_picture_key() is .Some(skey) {
+                    if !s.thumb_cache.contains(skey) && !s.failed_thumbs.contains(skey) {
+                        maybe_upload_pic(mut s, mut win, t.saved.front_picture(), mut uploaded)
+                    }
+                }
+            }
         }
     }
 }
@@ -387,6 +442,7 @@ pub fn AppState.sync_inspector_fields(mut s: AppState) {
     }
     s.field_drafts = move next_map
     s.multiline_drafts = move next_ml
+    s.cached_art_agg = s.ws.aggregate_art()
     s.focused_multiline = .None
     s.active_draft_field = .None
     s.draft_frozen_targets = s.ws.selected_ids.clone()
@@ -500,6 +556,7 @@ priv fn stage_or_warn_art(mut s: AppState, mut cmds: ui.Cmds<Msg>, mime: str, mo
         return
     }
     if s.ws.stage_front_art(targets.clone(), mime, move data, dims.0, dims.1) {
+        s.cached_art_agg = s.ws.aggregate_art()
         s.push_toast(mut cmds, "Updated front cover on ${targets.len()} track(s)", .Info)
     }
 }
@@ -520,6 +577,23 @@ priv fn AppState.toggle_theme(mut s: AppState) {
     s.theme = if s.theme is .Dark { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
 }
 
+priv fn AppState.select_row(mut s: AppState, mut cmds: ui.Cmds<Msg>, track_id: u64, cmd: bool, shift: bool, double_click: bool) {
+    s.commit_active_draft()
+    s.filter_open = false
+    s.actions_open = false
+    if cmd { s.ws.toggle_select(track_id) }
+    else if shift { s.ws.select_range_to(track_id) }
+    else { s.ws.select_single(track_id) }
+    s.show_images_list = false
+    s.expand_artists = false
+    s.sync_inspector_fields()
+    if double_click && !cmd && !shift {
+        s.tab = .Basic
+        s.inspector_collapsed = false
+        cmds.focus(ui.key("window_root").child("app_root").child("workspace").child("inspector").child("insp_body").child("basic_fields").child("fld_Title").child("in_row").child("in"))
+    }
+}
+
 pub fn reduce(
     mut s: AppState,
     move msg: Msg,
@@ -531,6 +605,7 @@ pub fn reduce(
             s.viewport_w = w
             s.viewport_h = h
             s.rebuild_vlist()
+            if s.has_pending_visible_thumbs() { s.schedule_thumb_wake(mut cmds, 24i64) }
         }
         .OpenRequested => {
             s.commit_active_draft()
@@ -546,6 +621,7 @@ pub fn reduce(
                 .Ok(.Some(paths)) => {
                     let added = s.ws.open_paths(paths)
                     s.refresh_after_ws()
+                    if s.has_pending_visible_thumbs() { s.schedule_thumb_wake(mut cmds, 24i64) }
                     if added > 0u64 { s.push_toast(mut cmds, "Opened ${added} audio track(s)", .Success) }
                     else { s.push_toast(mut cmds, "No new supported audio files found", .Info) }
                 }
@@ -557,6 +633,7 @@ pub fn reduce(
             s.commit_active_draft()
             let added = s.ws.open_paths(paths)
             s.refresh_after_ws()
+            if s.has_pending_visible_thumbs() { s.schedule_thumb_wake(mut cmds, 24i64) }
             if added > 0u64 { s.push_toast(mut cmds, "Opened ${added} track(s)", .Success) }
         }
         .DownloadCloudTrack { track_id } => {
@@ -657,19 +734,17 @@ pub fn reduce(
         }
         .ToggleSort { col } => { s.commit_active_draft(); s.ws.toggle_sort(col); s.rebuild_vlist() }
         .SelectRow { track_id, cmd, shift, double_click } => {
-            s.commit_active_draft()
-            s.filter_open = false
-            s.actions_open = false
-            if cmd { s.ws.toggle_select(track_id) }
-            else if shift { s.ws.select_range_to(track_id) }
-            else { s.ws.select_single(track_id) }
-            s.show_images_list = false
-            s.expand_artists = false
-            s.sync_inspector_fields()
-            if double_click && !cmd && !shift {
-                s.tab = .Basic
-                s.inspector_collapsed = false
-                cmds.focus(ui.key("window_root").child("app_root").child("workspace").child("inspector").child("insp_body").child("basic_fields").child("fld_Title").child("in_row").child("in"))
+            s.select_row(mut cmds, track_id, cmd, shift, double_click)
+        }
+        .ClickTableAt { y, cmd, shift, double_click } => {
+            if !std.f32.is_finite(y) || y < 0.0 { return }
+            let row_u = ui.engine.units(TABLE_ROW_H)
+            let abs_u = s.vlist.offset() + ui.engine.units(y)
+            if abs_u >= 0i64 && row_u > 0i64 {
+                let row_i = (abs_u / row_u).to_u64()
+                if row_i < s.ws.visible_ids.len() {
+                    s.select_row(mut cmds, s.ws.visible_ids[row_i], cmd, shift, double_click)
+                }
             }
         }
         .SelectAllVisible => { s.commit_active_draft(); s.ws.select_all_visible(); s.sync_inspector_fields() }
@@ -680,7 +755,24 @@ pub fn reduce(
             s.sync_inspector_fields()
         }
         .NarrowToEditable => { s.commit_active_draft(); s.ws.narrow_to_editable(); s.sync_inspector_fields() }
-        .ScrollTable { dy } => { let _ = s.vlist.scroll_by(dy) }
+        .ScrollTable { dy } => {
+            if !std.f32.is_finite(dy) || dy == 0.0 { return }
+            let _ = s.vlist.scroll_by(dy)
+            s.scroll_cooldown = 2u8
+            s.thumb_wake_seq += 1u64
+            s.schedule_thumb_wake(mut cmds, 120i64)
+        }
+        .WakeThumbs { seq } => {
+            s.thumb_wake_pending = false
+            if seq != s.thumb_wake_seq {
+                s.schedule_thumb_wake(mut cmds, 120i64)
+                return
+            }
+            s.scroll_cooldown = 0u8
+            if s.has_pending_visible_thumbs() {
+                s.schedule_thumb_wake(mut cmds, 24i64)
+            }
+        }
         .SplitterDrag { ev } => match ev.kind {
             .Start => s.drag_start_w = s.inspector_w
             .Move => {
@@ -776,7 +868,7 @@ pub fn reduce(
                 s.sync_inspector_fields()
             }
         }
-        .OpenArtLightbox => { if s.ws.aggregate_art() is .Shared { .. } { s.art_lightbox_open = true } }
+        .OpenArtLightbox => { if s.cached_art_agg is .Shared { .. } { s.art_lightbox_open = true } }
         .CloseArtLightbox => s.art_lightbox_open = false
         .ChooseArtRequested => {
             s.commit_active_draft()
@@ -831,6 +923,7 @@ pub fn reduce(
             if !s.ws.selection_eligibility().can_edit_all() { return }
             let targets = s.ws.selected_ids.clone()
             if s.ws.stage_remove_front_art(targets.clone()) {
+                s.cached_art_agg = s.ws.aggregate_art()
                 s.push_toast(mut cmds, "Staged front cover removal on ${targets.len()} track(s)", .Info)
             }
         }
@@ -839,6 +932,7 @@ pub fn reduce(
                 let targets = c.target_ids.clone()
                 let _ = s.ws.stage_front_art(targets.clone(), c.mime.clone(), c.data.clone(), c.width, c.height)
                 s.pending_art_confirm = .None
+                s.cached_art_agg = s.ws.aggregate_art()
                 s.push_toast(mut cmds, "Updated front cover on ${targets.len()} track(s)", .Info)
             }
         }

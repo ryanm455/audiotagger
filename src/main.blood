@@ -34,7 +34,7 @@ pub fn main() -> u8 {
                         },
                         theme: s.theme,
                         motion: s.motion,
-                        capacity: 2048u64,
+                        capacity: 4096u64,
                     }
                     let mod_n = s.ws.modified_track_count()
                     let title = if s.ws.tracks.is_empty() {

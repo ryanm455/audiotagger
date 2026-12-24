@@ -328,3 +328,173 @@ test "app: 2,500-track virtualized list declares only visible slice, scrolls smo
         assert s.vlist.offset() == off_before
     }
 }
+
+test "app: rapid multi-wheel Scene input never cuts out, post-scroll click hits exact row, and corrupt art fails once" {
+    provide { std.sys.MemFs, tagger.tag.CloudStatFsFallback, ui.WindowHost, ui.desktop.Host.Memory } {
+        let s = AppState.new()
+        let n: u64 = 2500u64
+        for i in 0..n {
+            let saved = tagger.tag.MetadataProjection {}
+            saved.fields.insert(.Title, ["Song ${i + 1u64}"])
+            saved.fields.insert(.Artist, ["Artist ${i % 10u64}"])
+            if i == 0u64 {
+                // Corrupt JPEG payload: must fail once into failed_thumbs and never stall scrolling
+                saved.pictures.push(tagger.tag.Picture {
+                    role: .FrontCover,
+                    mime: "image/jpeg",
+                    description: "",
+                    data: [0xFFu8, 0xD8, 0x00, 0x11, 0x22, 0x33],
+                    width: 0u32,
+                    height: 0u32,
+                })
+            } else if i == 1u64 {
+                saved.pictures.push(tagger.tag.Picture {
+                    role: .FrontCover,
+                    mime: "image/png",
+                    description: "",
+                    data: make_sample_cover_png(0u64),
+                    width: 64u32,
+                    height: 64u32,
+                })
+            }
+            let trk = tagger.tag.Track {
+                id: 0u64,
+                path: "/lib/s_${i}.mp3",
+                filename: "s_${i}.mp3",
+                parent_dir: "/lib",
+                format: .Mp3,
+                cap: .ReadWrite,
+                status: .Ready,
+                saved: move saved,
+            }
+            let _ = s.ws.add_track(move trk)
+        }
+        s.ws.recompute_projection()
+        s.ws.select_single(s.ws.visible_ids[0])
+        s.refresh_after_ws()
+
+        let win = ui.Window.open(1180.0, 760.0, "Scroll Stress", .Dark, ui.SurfaceMode.Headless)
+        defer win.close()
+        let scene = ui.Scene.open<Msg>(4096u64, 1180.0, 760.0)
+        let shell = ui.FakeShell {}
+        let text = ui.OutlineText {}
+
+        // Initial layout frame so list_host has real geometry
+        let _ = scene.step_outline_with(s, mut shell, text, draw)
+
+        // Corrupt cover art on row 0 is blacklisted on first sync; valid PNG on row 1 uploads cleanly
+        sync_cover_art_texture(mut s, mut win)
+        assert s.failed_thumbs.len() == 1u64
+        assert s.thumb_cache.len() == 1u64
+
+        // Fire 100 rapid wheel events (including 5-event bursts between frames) over the table!
+        let prev_off = s.vlist.offset()
+        for step in 0..100u64 {
+            scene.input_with(
+                mut s,
+                ui.Input.Wheel { x: 300.0, y: 240.0, dy: 45.0 },
+                draw,
+                { mut st, move msg, move cmds =>
+                    let c = move cmds
+                    reduce(mut st, move msg, mut c)
+                    move c
+                },
+            )
+            let cur_off = s.vlist.offset()
+            assert cur_off > prev_off
+            prev_off = cur_off
+            assert s.scroll_cooldown > 0u8
+            if step % 5u64 == 4u64 {
+                scene.invalidate()
+                let _ = scene.step_outline_with(s, mut shell, text, draw)
+            }
+        }
+        // Scrolled ~4500pt (> 110 rows) without a single dropped wheel event!
+        assert s.vlist.shown().first > 100u64
+
+        // WakeThumbs after scrolling settles clears cooldown cleanly
+        let wake_cmds = ui.Cmds.new<Msg>()
+        reduce(mut s, .WakeThumbs { seq: s.thumb_wake_seq }, mut wake_cmds)
+        assert s.scroll_cooldown == 0u8
+
+        // Redraw at scrolled offset, then click inside list_host and verify exact hit-tested row selection!
+        scene.invalidate()
+        let _ = scene.step_outline_with(s, mut shell, text, draw)
+        let expected_row = ((s.vlist.offset() + ui.engine.units(50.0)) / ui.engine.units(TABLE_ROW_H)).to_u64()
+        let list_key = ui.key("window_root").child("app_root").child("workspace").child("table_pane").child("list_host")
+        let .Some(list_rect) = scene.input_rect_for(list_key.bits) else { assert false; return }
+        scene.input_with(
+            mut s,
+            ui.Input.Down { x: list_rect.x + 120.0, y: list_rect.y + 50.0 },
+            draw,
+            { mut st, move msg, move cmds =>
+                let c = move cmds
+                reduce(mut st, move msg, mut c)
+                move c
+            },
+        )
+        assert s.ws.selected_ids.len() == 1u64
+        assert s.ws.selected_ids[0] == s.ws.visible_ids[expected_row]
+
+        // Complete click with Up, interleave Move, then scroll all the way to the bottom and past it, then back up!
+        scene.input_with(
+            mut s,
+            ui.Input.Up { x: list_rect.x + 120.0, y: list_rect.y + 50.0 },
+            draw,
+            { mut st, move msg, move cmds => let c = move cmds; reduce(mut st, move msg, mut c); move c },
+        )
+        scene.input_with(
+            mut s,
+            ui.Input.Move { x: list_rect.x + 120.0, y: list_rect.y + 150.0 },
+            draw,
+            { mut st, move msg, move cmds => let c = move cmds; reduce(mut st, move msg, mut c); move c },
+        )
+
+        // Scroll past the very bottom (2500 * 38pt = 95,000pt)
+        for _ in 0..40u64 {
+            scene.input_with(
+                mut s,
+                ui.Input.Wheel { x: list_rect.x + 120.0, y: list_rect.y + 150.0, dy: 3000.0 },
+                draw,
+                { mut st, move msg, move cmds => let c = move cmds; reduce(mut st, move msg, mut c); move c },
+            )
+        }
+        scene.invalidate()
+        let _ = scene.step_outline_with(s, mut shell, text, draw)
+        let at_bot = s.vlist.shown()
+        assert at_bot.end == n
+        let bot_off = s.vlist.offset()
+        assert bot_off > 0i64
+
+        // Scroll back UP from the bottom with fine trackpad deltas and verify it never jams!
+        for _ in 0..20u64 {
+            scene.input_with(
+                mut s,
+                ui.Input.Wheel { x: list_rect.x + 120.0, y: list_rect.y + 150.0, dy: -25.5 },
+                draw,
+                { mut st, move msg, move cmds => let c = move cmds; reduce(mut st, move msg, mut c); move c },
+            )
+        }
+        assert s.vlist.offset() < bot_off
+
+        // Scroll all the way back to top and past 0, then verify downward scroll still works
+        for _ in 0..40u64 {
+            scene.input_with(
+                mut s,
+                ui.Input.Wheel { x: list_rect.x + 120.0, y: list_rect.y + 150.0, dy: -3000.0 },
+                draw,
+                { mut st, move msg, move cmds => let c = move cmds; reduce(mut st, move msg, mut c); move c },
+            )
+        }
+        assert s.vlist.offset() == 0i64
+        scene.invalidate()
+        let _ = scene.step_outline_with(s, mut shell, text, draw)
+        scene.input_with(
+            mut s,
+            ui.Input.Wheel { x: list_rect.x + 120.0, y: list_rect.y + 150.0, dy: 120.0 },
+            draw,
+            { mut st, move msg, move cmds => let c = move cmds; reduce(mut st, move msg, mut c); move c },
+        )
+        assert s.vlist.offset() > 0i64
+    }
+}

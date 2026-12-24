@@ -312,21 +312,17 @@ priv fn draw_track_table(s: AppState, p: Palette, mut v: ui.View<Msg>) {
         let at = s.vlist.shown()
         let end = if at.end < s.ws.visible_ids.len() { at.end } else { s.ws.visible_ids.len() }
 
+        // Single stable `list_host` owns ALL wheel scrolling & row click hit-testing AFTER closing
+        // (calling `v.on_input` inside a container is a no-op, and per-row `on_input` breaks when rows recycle mid-scroll!).
         v.col("list_host", ui.Box.fill()) { mut v =>
-            v.on_input { move ev =>
-                match ev.kind {
-                    .Wheel { dy, .. } => .Send(.ScrollTable { dy })
-                    _ => .Pass
-                }
-            }
             v.list("track_list", ui.Box { w: .Fill, h: .Fill, style: list_st }, at) { mut v =>
                 for row_i in at.first..end {
                     let tid = s.ws.visible_ids[row_i]
                     let .Some(idx) = s.ws.find_index(tid) else { continue }
                     let t = s.ws.tracks[idx]
                     let r_st = if s.ws.is_selected(tid) { row_sel_st } else if t.is_cloud_only() { row_cloud_st } else { row_plain_st }
-                    let thumb_id: Option<ui.ImageId> = match t.staged.effective_front_art(t.saved) {
-                        .Some(pic) => s.thumb_cache.lookup(art_fingerprint(pic))
+                    let thumb_id: Option<ui.ImageId> = match t.staged.effective_front_art_key(t.saved) {
+                        .Some(key) => s.thumb_cache.lookup(key)
                         .None => .None
                     }
 
@@ -362,21 +358,21 @@ priv fn draw_track_table(s: AppState, p: Palette, mut v: ui.View<Msg>) {
                                 }
                             }
                         }
-                        v.on_input { move ev =>
-                            match ev.kind {
-                                .Down { button: .Left, clicks } => .Send(.SelectRow {
-                                    track_id: tid,
-                                    cmd: ev.mods.cmd || ev.mods.ctrl,
-                                    shift: ev.mods.shift,
-                                    double_click: clicks >= 2u32,
-                                })
-                                .Wheel { dy, .. } => .Send(.ScrollTable { dy })
-                                _ => .Pass
-                            }
-                        }
                         v.rect("r_div", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: row_div_st })
                     }
                 }
+            }
+        }
+        v.on_input { move ev =>
+            match ev.kind {
+                .Wheel { dy, .. } => .Send(.ScrollTable { dy })
+                .Down { button: .Left, clicks } => .Send(.ClickTableAt {
+                    y: ev.y,
+                    cmd: ev.mods.cmd || ev.mods.ctrl,
+                    shift: ev.mods.shift,
+                    double_click: clicks >= 2u32,
+                })
+                _ => .Pass
             }
         }
     }
@@ -665,7 +661,7 @@ priv fn draw_inspector_content(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             }
         }
 
-        let art_agg = s.ws.aggregate_art()
+        let art_agg = s.cached_art_agg
         let art_box_st = v.style(ui.Style { bg: .Some(p.sunken), border: .Some(p.border_strong), hover_border: .Some(p.accent), border_w: 1.0, radius: 7.0, corners: .Rounded, clip_children: true })
         v.row("art_header", ui.Box { w: .Fill, gap: 12.0, align: .Center }) { mut v =>
             match art_agg {
@@ -1067,7 +1063,7 @@ priv fn draw_art_lightbox(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             v.col("lb_card", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 12.0, style: card_st }) { mut v =>
                 let frame_st = v.style(ui.Style { bg: .Some(p.sunken), border: .Some(p.border_strong), border_w: 1.0, radius: 8.0, corners: .Rounded, clip_children: true })
                 draw_art_box_thumb("lb_frame", 260.0, s.art_preview_id, "photo", 48.0, p.quiet, frame_st, mut v)
-                let meta_s = match s.ws.aggregate_art() { .Shared { pic, .. } => pic_desc(pic), _ => "Front Cover" }
+                let meta_s = match s.cached_art_agg { .Shared { pic, .. } => pic_desc(pic), _ => "Front Cover" }
                 v.text("lb_meta", meta_s, text_st(mut v, p.quiet, font_caption()))
                 v.row("lb_btns", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
                     if s.ws.selected_ids.len() == 1u64 { btn_secondary(mut v, "lb_exp", "Export Original…", false, false, p, .ExportArtRequested) }

@@ -223,6 +223,29 @@ priv fn push_pair_field(mut proj: MetadataProjection, num_f: FieldId, tot_f: Fie
     if !pair.0.is_empty() { proj.push_value(num_f, pair.0) }
     if !pair.1.is_empty() && (!only_if_tot_empty || proj.values(tot_f).is_empty()) { proj.push_value(tot_f, pair.1) }
 }
+pub fn picture_fingerprint(pic: Picture) -> str {
+    let n = pic.data.len()
+    let h0: u64 = if n > 0u64 { pic.data[0].to_u64() } else { 0u64 }
+    let h1: u64 = if n > 1u64 { pic.data[n / 2u64].to_u64() } else { 0u64 }
+    let h2: u64 = if n > 2u64 { pic.data[n - 1u64].to_u64() } else { 0u64 }
+    "${pic.mime}:${n}:${pic.width}x${pic.height}:${h0}:${h1}:${h2}"
+}
+
+pub fn MetadataProjection.has_front_picture(m: MetadataProjection) -> bool {
+    for i in 0..m.pictures.len() {
+        if m.pictures[i].role == .FrontCover { return true }
+    }
+    m.pictures.len() == 1 && m.pictures[0].role == .Other
+}
+
+pub fn MetadataProjection.front_picture_key(m: MetadataProjection) -> Option<str> {
+    for i in 0..m.pictures.len() {
+        if m.pictures[i].role == .FrontCover { return .Some(picture_fingerprint(m.pictures[i])) }
+    }
+    if m.pictures.len() == 1 && m.pictures[0].role == .Other { return .Some(picture_fingerprint(m.pictures[0])) }
+    .None
+}
+
 pub fn MetadataProjection.front_picture(m: MetadataProjection) -> Option<Picture> {
     for i in 0..m.pictures.len() {
         if m.pictures[i].role == .FrontCover { return .Some(m.pictures[i].clone()) }
@@ -281,6 +304,19 @@ pub fn StagedEdits.effective_first(s: StagedEdits, saved: MetadataProjection, f:
         .Set { values } => if values.is_empty() { "" } else { values[0].clone() }
     }
 }
+pub fn StagedEdits.effective_front_art_key(s: StagedEdits, saved: MetadataProjection) -> Option<str> {
+    match s.art {
+        .Keep => saved.front_picture_key()
+        .RemoveFront => .None
+        .SetFront { mime, data, width, height } => {
+            let n = data.len()
+            let h0: u64 = if n > 0u64 { data[0].to_u64() } else { 0u64 }
+            let h1: u64 = if n > 1u64 { data[n / 2u64].to_u64() } else { 0u64 }
+            let h2: u64 = if n > 2u64 { data[n - 1u64].to_u64() } else { 0u64 }
+            .Some("${mime}:${n}:${width}x${height}:${h0}:${h1}:${h2}")
+        }
+    }
+}
 pub fn StagedEdits.effective_front_art(s: StagedEdits, saved: MetadataProjection) -> Option<Picture> {
     match s.art {
         .Keep => saved.front_picture()
@@ -289,16 +325,23 @@ pub fn StagedEdits.effective_front_art(s: StagedEdits, saved: MetadataProjection
     }
 }
 pub fn StagedEdits.is_field_modified(s: StagedEdits, saved: MetadataProjection, f: FieldId) -> bool {
-    let base = saved.values(f)
-    match s.field_op(f) { .Keep => false, .Remove => !base.is_empty(), .Set { values } => !vec_str_eq(values, base) }
+    match s.field_op(f) {
+        .Keep => false
+        .Remove => !saved.values(f).is_empty()
+        .Set { values } => !vec_str_eq(values, saved.values(f))
+    }
 }
 pub fn StagedEdits.is_art_modified(s: StagedEdits, saved: MetadataProjection) -> bool {
-    let base = saved.front_picture()
-    match s.art { .Keep => false, .RemoveFront => base.is_some(), .SetFront { mime, data, .. } => !front_art_eq(base, mime, data.view_of()) }
+    match s.art {
+        .Keep => false
+        .RemoveFront => saved.has_front_picture()
+        .SetFront { mime, data, .. } => !front_art_eq(saved.front_picture(), mime, data.view_of())
+    }
 }
 pub fn StagedEdits.is_effective_noop(s: StagedEdits, saved: MetadataProjection) -> bool { s.modified_field_count(saved) == 0u64 }
 pub fn StagedEdits.modified_field_count(s: StagedEdits, saved: MetadataProjection) -> u64 {
     let count: u64 = if s.is_art_modified(saved) { 1u64 } else { 0u64 }
+    if s.fields.is_empty() { return count }
     let fields = all_fields()
     for i in 0..fields.len() { if s.is_field_modified(saved, fields[i]) { count += 1u64 } }
     count
