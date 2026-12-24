@@ -202,9 +202,6 @@ pub fn MetadataProjection.front_picture(m: MetadataProjection) -> Option<Picture
 @derive(Eq)
 pub struct StagedEdits { pub fields: Map<FieldId, FieldOp> = Map.new(), pub art: ArtOp = .Keep }
 
-// Compatibility shim retained until ops-reducer switches callers to `==`.
-pub fn vec_str_eq(a: Vec<str>, b: Vec<str>) -> bool { a == b }
-
 priv fn front_art_eq(saved: MetadataProjection, mime: str, data: [u8]) -> bool {
     match saved.front_picture_index() { .Some(i) => saved.pictures[i].mime == mime && std.bytes.eq(saved.pictures[i].data.view_of(), data), .None => false }
 }

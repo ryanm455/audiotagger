@@ -203,26 +203,8 @@ pub fn Workspace.download_and_load(mut w: Workspace, track_id: u64) -> bool need
     !w.tracks[idx].is_cloud_only()
 }
 
-priv fn saved_front_index(m: tagger.tag.MetadataProjection) -> Option<u64> {
-    let fi = m.pictures.find_index { p => p.role == .FrontCover }
-    if fi is .Some(i) { return .Some(i) }
-    if m.pictures.len() == 1 && m.pictures[0].role == .Other { .Some(0) } else { .None }
-}
-
-/// Zero-copy front cover metadata `(byte_len, width, height)` without cloning picture data.
-priv fn front_art_meta(t: tagger.tag.Track) -> Option<(u64, u32, u32)> {
-    match t.staged.art {
-        .RemoveFront => .None
-        .SetFront { data, width, height, .. } => .Some((data.len(), width, height))
-        .Keep => match saved_front_index(t.saved) {
-            .Some(pi) => .Some((t.saved.pictures[pi].data.len(), t.saved.pictures[pi].width, t.saved.pictures[pi].height))
-            .None => .None
-        }
-    }
-}
-
 pub fn track_has_oversized_art(t: tagger.tag.Track) -> bool {
-    match front_art_meta(t) { .Some(m) => m.0 > 2_097_152 || m.1 > 2000 || m.2 > 2000, .None => false }
+    match t.staged.effective_front_art_meta(t.saved) { .Some(m) => m.0 > 2_097_152 || m.1 > 2000 || m.2 > 2000, .None => false }
 }
 
 pub fn track_missing_tags(t: tagger.tag.Track) -> bool {
@@ -233,7 +215,7 @@ pub fn track_missing_tags(t: tagger.tag.Track) -> bool {
     )
 }
 
-pub fn track_missing_art(t: tagger.tag.Track) -> bool { !t.is_cloud_only() && front_art_meta(t).is_none() }
+pub fn track_missing_art(t: tagger.tag.Track) -> bool { !t.is_cloud_only() && t.staged.effective_front_art_meta(t.saved).is_none() }
 
 priv fn track_matches_query(t: tagger.tag.Track, needle: [u8], fold: fuzzy.CaseFold) -> bool {
     fuzzy.is_subseq(needle, t.staged.effective_first(t.saved, .Title), fold)
@@ -470,7 +452,7 @@ pub fn Workspace.aggregate_art(w: Workspace) -> ArtAggregate {
                 all_removed_or_none = false; with_art += 1
                 record_art_sample(mut samples, mut by_hash, mime, data, width, height)
             }
-            .Keep => if saved_front_index(t.saved) is .Some(pi) {
+            .Keep => if t.saved.front_picture_index() is .Some(pi) {
                 let p = t.saved.pictures[pi]
                 all_removed_or_none = false; with_art += 1
                 record_art_sample(mut samples, mut by_hash, p.mime, p.data, p.width, p.height)
@@ -513,7 +495,7 @@ priv fn snapshot_effective_art(mut store: ArtBlobStore, t: tagger.tag.Track) -> 
     match t.staged.art {
         .RemoveFront => .Absent
         .SetFront { mime, data, width, height } => .Blob { blob_id: store.intern_view(mime, data, width, height) }
-        .Keep => match saved_front_index(t.saved) {
+        .Keep => match t.saved.front_picture_index() {
             .Some(pi) => {
                 let p = t.saved.pictures[pi]
                 .Blob { blob_id: store.intern_view(p.mime, p.data, p.width, p.height) }
@@ -669,7 +651,7 @@ pub fn Workspace.estimate_art_impact_bytes(w: Workspace, target_ids: Vec<u64>, n
     for tid in target_ids {
         let .Some(idx) = w.find_index(tid) else { continue }
         if !w.tracks[idx].is_writable() { continue }
-        let old_sz = match front_art_meta(w.tracks[idx]) { .Some(m) => m.0, .None => 0 }
+        let old_sz = match w.tracks[idx].staged.effective_front_art_meta(w.tracks[idx].saved) { .Some(m) => m.0, .None => 0 }
         delta += new_size.to_i64() - old_sz.to_i64()
     }
     delta
@@ -791,11 +773,8 @@ pub fn Workspace.compute_pending_diff(w: Workspace) -> Vec<TrackDiff> {
             })
         }
         let art_entry: Option<DiffArtEntry> = if t.staged.is_art_modified(t.saved) {
-            let b_meta: Option<(u64, u32, u32)> = match saved_front_index(t.saved) {
-                .Some(pi) => .Some((t.saved.pictures[pi].data.len(), t.saved.pictures[pi].width, t.saved.pictures[pi].height))
-                .None => .None
-            }
-            let a_meta = front_art_meta(t)
+            let b_meta = t.saved.front_art_meta()
+            let a_meta = t.staged.effective_front_art_meta(t.saved)
             let b_sz = match b_meta { .Some(m) => m.0, .None => 0 }
             let a_sz = match a_meta { .Some(m) => m.0, .None => 0 }
             .Some(DiffArtEntry { before_desc: art_meta_desc(b_meta, "None"), after_desc: art_meta_desc(a_meta, "Remove"), byte_delta: a_sz.to_i64() - b_sz.to_i64(), is_removal: a_meta.is_none() })
@@ -806,7 +785,7 @@ pub fn Workspace.compute_pending_diff(w: Workspace) -> Vec<TrackDiff> {
 }
 
 pub fn Workspace.suggest_values(w: Workspace, field: tagger.tag.FieldId, prefix: str) -> Vec<str> {
-    let p_trim = std.text.trim_view(prefix)
+    let p_trim = prefix.trim()
     if p_trim.is_empty() { return [] }
     let p_lo = tagger.tag.ascii_lower(p_trim)
     let freq: Map<str, u64> = Map.new()
