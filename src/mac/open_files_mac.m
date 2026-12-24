@@ -1,57 +1,18 @@
 #import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
+#import <objc/runtime.h>
 #include <pthread.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 
 static pthread_mutex_t g_open_mu = PTHREAD_MUTEX_INITIALIZER;
 static NSMutableArray<NSString *> *g_open_queue = nil;
-static id g_open_handler = nil;
+static bool g_delegate_patched = false;
 
-@interface TaggerOpenEventHandler : NSObject
-- (void)handleOpenDocuments:(NSAppleEventDescriptor *)event
-             withReplyEvent:(NSAppleEventDescriptor *)reply;
-@end
-
-@implementation TaggerOpenEventHandler
-- (void)handleOpenDocuments:(NSAppleEventDescriptor *)event
-             withReplyEvent:(NSAppleEventDescriptor *)reply {
-    (void)reply;
-    NSAppleEventDescriptor *list = [event paramDescriptorForKeyword:keyDirectObject];
-    if (!list) return;
-
-    NSInteger count = [list numberOfItems];
-    NSMutableArray<NSString *> *paths = [NSMutableArray array];
-
-    if (count > 0) {
-        for (NSInteger i = 1; i <= count; i++) {
-            NSAppleEventDescriptor *item = [list descriptorAtIndex:i];
-            NSAppleEventDescriptor *urlDesc = [item coerceToDescriptorType:typeFileURL];
-            NSData *data = [urlDesc data];
-            if (!data || data.length == 0) continue;
-            NSString *urlStr = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
-            if (!urlStr) continue;
-            NSURL *url = [NSURL URLWithString:urlStr];
-            if (url && url.isFileURL && url.path.length > 0) {
-                [paths addObject:url.path];
-            }
-        }
-    } else {
-        NSAppleEventDescriptor *urlDesc = [list coerceToDescriptorType:typeFileURL];
-        NSData *data = [urlDesc data];
-        if (data && data.length > 0) {
-            NSString *urlStr = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
-            if (urlStr) {
-                NSURL *url = [NSURL URLWithString:urlStr];
-                if (url && url.isFileURL && url.path.length > 0) {
-                    [paths addObject:url.path];
-                }
-            }
-        }
-    }
-
-    if (paths.count == 0) return;
+static void tagger_enqueue_paths(NSArray<NSString *> *paths) {
+    if (!paths || paths.count == 0) return;
 
     pthread_mutex_lock(&g_open_mu);
     if (!g_open_queue) g_open_queue = [NSMutableArray array];
@@ -73,17 +34,56 @@ static id g_open_handler = nil;
         if (wake) [NSApp postEvent:wake atStart:NO];
     }
 }
-@end
+
+static void tagger_app_open_urls(id self, SEL _cmd, NSApplication *sender, NSArray<NSURL *> *urls) {
+    (void)self;
+    (void)_cmd;
+    (void)sender;
+    if (!urls || urls.count == 0) return;
+    NSMutableArray<NSString *> *paths = [NSMutableArray arrayWithCapacity:urls.count];
+    for (NSURL *url in urls) {
+        if (url && url.isFileURL && url.path.length > 0) {
+            [paths addObject:url.path];
+        }
+    }
+    tagger_enqueue_paths(paths);
+}
+
+static void tagger_app_open_files(id self, SEL _cmd, NSApplication *sender, NSArray<NSString *> *filenames) {
+    (void)self;
+    (void)_cmd;
+    tagger_enqueue_paths(filenames);
+    if (sender) [sender replyToOpenOrPrint:NSApplicationDelegateReplySuccess];
+}
+
+static BOOL tagger_app_open_file(id self, SEL _cmd, NSApplication *sender, NSString *filename) {
+    (void)self;
+    (void)_cmd;
+    (void)sender;
+    if (filename && filename.length > 0) {
+        tagger_enqueue_paths(@[filename]);
+        return YES;
+    }
+    return NO;
+}
 
 void tagger_os_install_open_handler(void) {
     @autoreleasepool {
-        if (g_open_handler) return;
-        g_open_handler = [[TaggerOpenEventHandler alloc] init];
-        [[NSAppleEventManager sharedAppleEventManager]
-            setEventHandler:g_open_handler
-                andSelector:@selector(handleOpenDocuments:withReplyEvent:)
-              forEventClass:kCoreEventClass
-                 andEventID:kAEOpenDocuments];
+        if (g_delegate_patched) return;
+        Class cls = objc_getClass("UiAppDelegate");
+        if (!cls && NSApp) {
+            id del = [NSApp delegate];
+            if (del) cls = [del class];
+        }
+        if (!cls) return;
+
+        // Attach NSApplicationDelegate file-open methods directly onto Blood's UiAppDelegate
+        // BEFORE [NSApp finishLaunching] so AppKit dispatches Finder "Open With" and Dock drops
+        // directly here instead of falling through to NSDocumentController.
+        class_addMethod(cls, @selector(application:openURLs:), (IMP)tagger_app_open_urls, "v@:@@");
+        class_addMethod(cls, @selector(application:openFiles:), (IMP)tagger_app_open_files, "v@:@@");
+        class_addMethod(cls, @selector(application:openFile:), (IMP)tagger_app_open_file, "B@:@@");
+        g_delegate_patched = true;
     }
 }
 
@@ -103,10 +103,7 @@ uint64_t tagger_os_drain_open_paths(uint8_t *buf, size_t cap) {
             size_t len = strlen(utf8);
             if (len == 0) { drained++; continue; }
             if (pos + len + 1 > cap) {
-                if (drained == 0) {
-                    // Single path larger than buffer; drop to avoid infinite loop.
-                    drained++;
-                }
+                if (drained == 0) drained++;
                 break;
             }
             memcpy(buf + pos, utf8, len);
