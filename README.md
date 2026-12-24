@@ -69,6 +69,9 @@ Built in **[Blood](https://github.com/anomalyco/blood) (`v0.0.21`)** with Blood'
 Requires **[Blood `v0.0.21`](https://github.com/anomalyco/blood/releases)** and **Clang 16+**.
 
 ```sh
+# Fetch locked Blood packages (first time after cloning)
+blood pkg fetch
+
 # Balanced native binary (--opt s --lto full + strip + macOS ad-hoc codesign, ~2.7 MB)
 make build
 

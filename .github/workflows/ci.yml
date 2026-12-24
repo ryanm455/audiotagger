@@ -24,8 +24,9 @@ jobs:
           tar -xzf "$tmp/blood.tar.gz" -C "$dir"
           echo "$dir" >> "$GITHUB_PATH"
 
-      - name: Check, Test, Lint, and Build
+      - name: Fetch packages, Check, Test, Lint, and Build
         run: |
+          blood pkg fetch
           blood check
           blood test
           blood lint --dead src/

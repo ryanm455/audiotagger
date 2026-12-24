@@ -28,8 +28,9 @@ jobs:
           tar -xzf "$tmp/blood.tar.gz" -C "$dir"
           echo "$dir" >> "$GITHUB_PATH"
 
-      - name: Verify and build macOS arm64 release bundle
+      - name: Fetch packages, verify, and build macOS arm64 release bundle
         run: |
+          blood pkg fetch
           tag="${GITHUB_REF_NAME}"
           ver="${tag#v}"
           make VER="$ver" release
