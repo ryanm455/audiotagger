@@ -493,7 +493,6 @@ priv fn draw_inspector_content(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     let title_st = text_st(mut v, p.title, font_label_med())
     let quiet_st = text_st(mut v, p.quiet, font_caption())
     let link_st = v.style(ui.Style { color: .Some(p.accent), hover_bg: .Some(p.accent_soft), radius: 4.0, font: font_caption_med(), pad: ui.Insets.xy(5.0, 3.0) })
-    let seg_w = if s.is_compact() { 306.0 } else { s.inspector_w - 28.0 }
 
     v.col("insp_body", ui.Box { w: .Fill, gap: 13.0 }) { mut v =>
         if elig.is_mixed_compat() {
@@ -579,7 +578,15 @@ priv fn draw_inspector_content(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             }
         }
         let tab_idx: u64 = match s.tab { .Basic => 0u64, .Extended => 1u64, .Details => 2u64 }
-        ui.kit.segments(mut v, "insp_tabs", ["Basic", "Extended", "Details"], tab_idx, seg_w, p.theme, { idx => Msg.SelectTab { idx } })
+        let tabs: [str; 3] = ["Basic", "Extended", "Details"]
+        let seg_track = v.style(ui.Style { bg: .Some(p.sunken), border: .Some(p.border), border_w: 1.0, radius: 7.0, pad: ui.Insets.all(2.0) })
+        let seg_on = v.style(ui.Style { bg: .Some(p.elevated), border: .Some(p.border_strong), border_w: 1.0, radius: 5.0, color: .Some(p.title), font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center), shadow_blur: 3.0, shadow_dy: 1.0, shadow_alpha: if s.theme is .Dark { 0.28 } else { 0.10 } })
+        let seg_off = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(p.hover), radius: 5.0, color: .Some(p.quiet), hover_color: .Some(p.title), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Center) })
+        v.row("insp_tabs", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 2.0, align: .Center, style: seg_track }) { mut v =>
+            for i in 0..3u64 {
+                v.button_box("t_${i}", tabs[i], .Fill, .Fixed { pt: 22.0 }, if tab_idx == i { seg_on } else { seg_off }, .SelectTab { idx: i })
+            }
+        }
         match s.tab {
             .Basic => v.col("basic_fields", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
                 draw_inspector_field(s, p, .Title, disabled, mut v)

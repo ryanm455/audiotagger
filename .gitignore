@@ -1,4 +1,5 @@
 .blood/
+.agents/
 tagger
 Audio Tagger.app/
 dist/

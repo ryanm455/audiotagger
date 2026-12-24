@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify-macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood v0.0.21
+        run: |
+          ver=0.0.21
+          dir="$HOME/.local/blood"
+          tmp=$(mktemp -d)
+          base="https://github.com/anomalyco/blood/releases/download/v$ver"
+          curl -fsSL "$base/blood-$ver-macos-arm64.tar.gz" -o "$tmp/blood.tar.gz"
+          curl -fsSL "$base/SHA256SUMS.txt" -o "$tmp/SHA256SUMS.txt"
+          (cd "$tmp" && grep "  blood-$ver-macos-arm64.tar.gz\$" SHA256SUMS.txt | sed 's/blood-.*tar.gz/blood.tar.gz/' | shasum -a 256 -c -)
+          mkdir -p "$dir"
+          tar -xzf "$tmp/blood.tar.gz" -C "$dir"
+          echo "$dir" >> "$GITHUB_PATH"
+
+      - name: Check, Test, Lint, and Build
+        run: |
+          blood check
+          blood test
+          blood lint --dead src/
+          make build

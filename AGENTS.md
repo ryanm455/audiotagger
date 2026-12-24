@@ -60,6 +60,6 @@ Validate layouts, defaults, and edge cases against all six personas:
 - `src/tag/` — Pure-Blood container readers/patchers, `CloudStat`, and 10-step safe `save_track` (zero UI deps; testable via `std.sys.MemFs`).
 - `src/ops/` — Pure workspace projection, 5-state multi-select aggregation, deduplicated art blobs, command-based Undo/Redo, transforms, diffs, and autocomplete.
 - `src/app/` — Native Blood GPU UI (`theme`, `state`, `view`) + `src/main.blood` (`ui.app.Runner` + GPU cover texture sync).
-- **Blood skill:** [.agents/skills/blood/SKILL.md](.agents/skills/blood/SKILL.md).
+- **Blood docs:** `blood guide` / `blood guide ui` / `blood guide std`.
 - **Inner loop:** `blood test`
 - **Finish gate:** `blood check && blood lint src/ && blood build tagger.main -o ./tagger`
