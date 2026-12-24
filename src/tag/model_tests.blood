@@ -1,0 +1,54 @@
+namespace tagger.tag
+
+test "model: staged edits detect no-ops and preserve repeated values" {
+    let saved = MetadataProjection {}
+    saved.push_value(.Artist, "A. Reed")
+    saved.push_value(.Artist, "M. Vance")
+    saved.push_value(.Title, "Night Train")
+
+    let staged = StagedEdits {}
+    assert staged.is_effective_noop(saved)
+
+    // Setting identical value is a no-op
+    staged.set_field(saved, .Title, .Set { values: ["Night Train"] })
+    assert staged.is_effective_noop(saved)
+
+    // Setting a new value marks modified
+    staged.set_field(saved, .Title, .Set { values: ["Night Train (Live)"] })
+    assert !staged.is_effective_noop(saved)
+    assert staged.is_field_modified(saved, .Title)
+    assert !staged.is_field_modified(saved, .Artist)
+    assert staged.effective_values(saved, .Artist).len() == 2
+
+    // Explicit removal of absent field is a no-op
+    staged.set_field(saved, .Album, .Remove)
+    assert !staged.is_field_modified(saved, .Album)
+
+    // Explicit removal of present field marks modified
+    staged.set_field(saved, .Title, .Remove)
+    assert staged.is_field_modified(saved, .Title)
+    assert staged.effective_values(saved, .Title).is_empty()
+}
+
+test "cloud: CloudStatFsFallback works under MemFs and CloudStatLive works on real disk" {
+    provide { std.sys.MemFs, CloudStatFsFallback } {
+        std.sys.Fs.make_dir_all("/music")?
+        std.sys.Fs.write("/music/demo.flac", [1u8, 2, 3, 4])?
+        let p = probe_file("/music/demo.flac")?
+        assert !p.should_withhold_read()
+        assert p.size == 4u64
+        assert p.nlink == 1u64
+    }
+
+    provide { std.sys.Host, std.os.Libc, CloudStatLive } {
+        let tmp = std.r#test.TempDir.with_prefix("tagger_cloud_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let p = std.path.join(tmp.path(), "real.mp3")
+        std.sys.Fs.write(p, [0x49u8, 0x44, 0x33])?
+        let info = probe_file(p)?
+        assert !info.is_dataless
+        assert !info.is_symlink
+        assert info.nlink == 1u64
+        assert info.size == 3u64
+    }
+}

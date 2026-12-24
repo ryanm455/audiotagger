@@ -1,0 +1,132 @@
+namespace tagger.app
+
+pub struct Palette {
+    pub theme: ui.tokens.Theme
+    pub base: ui.Color
+    pub sunken: ui.Color
+    pub raised: ui.Color
+    pub elevated: ui.Color
+    pub overlay: ui.Color
+    pub selected: ui.Color
+    pub hover: ui.Color
+    pub pressed: ui.Color
+    pub title: ui.Color
+    pub text: ui.Color
+    pub quiet: ui.Color
+    pub faint: ui.Color
+    pub accent: ui.Color
+    pub accent_hover: ui.Color
+    pub accent_pressed: ui.Color
+    pub accent_soft: ui.Color
+    pub ok: ui.Color
+    pub warn: ui.Color
+    pub danger: ui.Color
+    pub danger_soft: ui.Color
+    pub border: ui.Color
+    pub border_strong: ui.Color
+    pub border_subtle: ui.Color
+    pub divider: ui.Color
+    pub on_accent: ui.Color
+}
+
+/// Cohesive macOS-calm palette matching ui_sketch.html & DESIGN.md
+/// (warm slate-charcoal in Dark, crisp neutral paper in Light, macOS Accent Blue).
+pub fn palette_of(th: ui.tokens.Theme) -> Palette {
+    if th is .Dark {
+        let base = ui.Color.from_rgb(0x151619u32, 1.0)
+        let sunken = ui.Color.from_rgb(0x0f1013u32, 1.0)
+        let raised = ui.Color.from_rgb(0x1c1e23u32, 1.0)
+        let elevated = ui.Color.from_rgb(0x24272fu32, 1.0)
+        let overlay = ui.Color.from_rgb(0x24272fu32, 0.97)
+        let title = ui.Color.from_rgb(0xf3f4f6u32, 1.0)
+        let text = ui.Color.from_rgb(0xd9dce3u32, 1.0)
+        let quiet = ui.Color.from_rgb(0x9399a8u32, 1.0)
+        let faint = ui.Color.from_rgb(0x5b6170u32, 1.0)
+        let accent = ui.Color.from_rgb(0x4c8dffu32, 1.0)
+        let accent_hover = ui.Color.from_rgb(0x3b7ef5u32, 1.0)
+        let accent_pressed = ui.Color.from_rgb(0x2b6de0u32, 1.0)
+        let danger = ui.Color.from_rgb(0xf06565u32, 1.0)
+        Palette {
+            theme: th,
+            base,
+            sunken,
+            raised,
+            elevated,
+            overlay,
+            selected: ui.Color.over_srgb(base, accent, 0.20),
+            hover: ui.Color.with_alpha(title, 0.045),
+            pressed: ui.Color.with_alpha(title, 0.085),
+            title,
+            text,
+            quiet,
+            faint,
+            accent,
+            accent_hover,
+            accent_pressed,
+            accent_soft: ui.Color.with_alpha(accent, 0.14),
+            ok: ui.Color.from_rgb(0x34c77bu32, 1.0),
+            warn: ui.Color.from_rgb(0xebb044u32, 1.0),
+            danger,
+            danger_soft: ui.Color.with_alpha(danger, 0.13),
+            border: ui.Color.with_alpha(title, 0.085),
+            border_strong: ui.Color.with_alpha(title, 0.15),
+            border_subtle: ui.Color.with_alpha(title, 0.055),
+            divider: ui.Color.with_alpha(title, 0.08),
+            on_accent: ui.Color.from_rgb(0xffffffu32, 1.0),
+        }
+    } else {
+        let base = ui.Color.from_rgb(0xffffffu32, 1.0)
+        let sunken = ui.Color.from_rgb(0xf2f3f6u32, 1.0)
+        let raised = ui.Color.from_rgb(0xf8f9fbu32, 1.0)
+        let elevated = ui.Color.from_rgb(0xededf1u32, 1.0)
+        let overlay = ui.Color.from_rgb(0xffffffu32, 0.98)
+        let title = ui.Color.from_rgb(0x111318u32, 1.0)
+        let text = ui.Color.from_rgb(0x272b34u32, 1.0)
+        let quiet = ui.Color.from_rgb(0x5e6573u32, 1.0)
+        let faint = ui.Color.from_rgb(0x98a0aeu32, 1.0)
+        let accent = ui.Color.from_rgb(0x2563ebu32, 1.0)
+        let accent_hover = ui.Color.from_rgb(0x1d4ed8u32, 1.0)
+        let accent_pressed = ui.Color.from_rgb(0x1e40afu32, 1.0)
+        let danger = ui.Color.from_rgb(0xcf3636u32, 1.0)
+        Palette {
+            theme: th,
+            base,
+            sunken,
+            raised,
+            elevated,
+            overlay,
+            selected: ui.Color.over_srgb(base, accent, 0.12),
+            hover: ui.Color.with_alpha(title, 0.04),
+            pressed: ui.Color.with_alpha(title, 0.08),
+            title,
+            text,
+            quiet,
+            faint,
+            accent,
+            accent_hover,
+            accent_pressed,
+            accent_soft: ui.Color.with_alpha(accent, 0.10),
+            ok: ui.Color.from_rgb(0x158f4fu32, 1.0),
+            warn: ui.Color.from_rgb(0xb26e06u32, 1.0),
+            danger,
+            danger_soft: ui.Color.with_alpha(danger, 0.09),
+            border: ui.Color.with_alpha(title, 0.09),
+            border_strong: ui.Color.with_alpha(title, 0.15),
+            border_subtle: ui.Color.with_alpha(title, 0.055),
+            divider: ui.Color.with_alpha(title, 0.085),
+            on_accent: ui.Color.from_rgb(0xffffffu32, 1.0),
+        }
+    }
+}
+
+pub fn font_hero_title() -> ui.Font { ui.Font.aligned(20.0, ui.FACE_SEMIBOLD, .Center) }
+pub fn font_heading() -> ui.Font { ui.Font.sized(14.0, ui.FACE_SEMIBOLD) }
+pub fn font_row() -> ui.Font { ui.Font.sized(12.5, ui.FACE_REGULAR) }
+pub fn font_row_med() -> ui.Font { ui.Font.sized(12.5, ui.FACE_MEDIUM) }
+pub fn font_label() -> ui.Font { ui.Font.sized(11.5, ui.FACE_REGULAR) }
+pub fn font_label_med() -> ui.Font { ui.Font.sized(11.5, ui.FACE_MEDIUM) }
+pub fn font_caption() -> ui.Font { ui.Font.sized(11.0, ui.FACE_REGULAR) }
+pub fn font_caption_med() -> ui.Font { ui.Font.sized(11.0, ui.FACE_MEDIUM) }
+pub fn font_hdr_left() -> ui.Font { ui.Font.aligned(11.0, ui.FACE_SEMIBOLD, .Left) }
+pub fn font_hdr_right() -> ui.Font { ui.Font.aligned(11.0, ui.FACE_SEMIBOLD, .Right) }
+pub fn font_row_right() -> ui.Font { ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) }

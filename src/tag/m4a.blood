@@ -1,0 +1,501 @@
+namespace tagger.tag
+
+@derive(Copy)
+priv struct Mp4Box { fourcc: u32, start: u64, header_len: u64, end: u64 }
+
+priv const FC_FTYP: u32 = 0x66747970u32; priv const FC_MOOV: u32 = 0x6D6F6F76u32
+priv const FC_MDAT: u32 = 0x6D646174u32; priv const FC_FREE: u32 = 0x66726565u32
+priv const FC_MOOF: u32 = 0x6D6F6F66u32; priv const FC_MVEX: u32 = 0x6D766578u32
+priv const FC_MVHD: u32 = 0x6D766864u32; priv const FC_TRAK: u32 = 0x7472616Bu32
+priv const FC_MDIA: u32 = 0x6D646961u32; priv const FC_MINF: u32 = 0x6D696E66u32
+priv const FC_STBL: u32 = 0x7374626Cu32; priv const FC_STSD: u32 = 0x73747364u32
+priv const FC_STCO: u32 = 0x7374636Fu32; priv const FC_CO64: u32 = 0x636F3634u32
+priv const FC_UDTA: u32 = 0x75647461u32; priv const FC_META: u32 = 0x6D657461u32
+priv const FC_HDLR: u32 = 0x68646C72u32; priv const FC_ILST: u32 = 0x696C7374u32
+priv const FC_DATA: u32 = 0x64617461u32; priv const FC_MEAN: u32 = 0x6D65616Eu32
+priv const FC_NAME: u32 = 0x6E616D65u32; priv const FC_DASH: u32 = 0x2D2D2D2Du32
+priv const FC_NAM: u32  = 0xA96E616Du32; priv const FC_ART: u32  = 0xA9415254u32
+priv const FC_AART: u32 = 0x61415254u32; priv const FC_ALB: u32  = 0xA9616C62u32
+priv const FC_DAY: u32  = 0xA9646179u32; priv const FC_GEN: u32  = 0xA967656Eu32
+priv const FC_TRKN: u32 = 0x74726B6Eu32; priv const FC_DISK: u32 = 0x6469736Bu32
+priv const FC_WRT: u32  = 0xA9777274u32; priv const FC_GRP: u32  = 0xA9677270u32
+priv const FC_TMPO: u32 = 0x746D706Fu32; priv const FC_CMT: u32  = 0xA9636D74u32
+priv const FC_LYR: u32  = 0xA96C7972u32; priv const FC_COVR: u32 = 0x636F7672u32
+
+priv fn fourcc_str(fc: u32) -> str {
+    let b = std.bytes.Bytes.with_capacity(4u64)
+    let shifts: [u32; 4] = [24u32, 16u32, 8u32, 0u32]
+    for i in 0..4u64 {
+        let c = ((fc >> shifts[i]) & 0xFFu32).to_u8()
+        b.push_byte(if c >= 32u8 && c < 127u8 { c } else { '?' })
+    }
+    b.into_str_lossy()
+}
+
+priv fn parse_mp4_boxes(data: [u8], from: u64, to: u64) -> Vec<Mp4Box> {
+    let out: Vec<Mp4Box> = []
+    let pos = from
+    while pos + 8u64 <= to {
+        let sz32 = std.bytes.load_u32_be(data, pos).to_u64()
+        let fc = std.bytes.load_u32_be(data, pos + 4u64)
+        let hdr: u64 = if sz32 == 1u64 { 16u64 } else { 8u64 }
+        let size = if sz32 == 1u64 {
+            if pos + 16u64 > to { break }
+            std.bytes.load_u64_be(data, pos + 8u64)
+        } else if sz32 == 0u64 { to - pos } else { sz32 }
+        if size < hdr || size > to - pos { break }
+        out.push(Mp4Box { fourcc: fc, start: pos, header_len: hdr, end: pos + size })
+        pos += size
+    }
+    move out
+}
+
+priv fn find_box(boxes: Vec<Mp4Box>, fc: u32) -> Option<Mp4Box> {
+    for i in 0..boxes.len() {
+        if boxes[i].fourcc == fc { return .Some(boxes[i]) }
+    }
+    .None
+}
+
+priv fn ilst_atom_to_field(fc: u32) -> Option<FieldId> {
+    match fc {
+        FC_NAM => .Some(.Title), FC_ART => .Some(.Artist), FC_AART => .Some(.AlbumArtist), FC_ALB => .Some(.Album)
+        FC_DAY => .Some(.Date), FC_GEN => .Some(.Genre), FC_TRKN => .Some(.Track), FC_DISK => .Some(.Disc)
+        FC_WRT => .Some(.Composer), FC_GRP => .Some(.Grouping), FC_TMPO => .Some(.Bpm), FC_CMT => .Some(.Comment)
+        FC_LYR => .Some(.Lyrics), _ => .None
+    }
+}
+
+priv fn field_to_ilst_atom(f: FieldId) -> Option<u32> {
+    match f {
+        .Title => .Some(FC_NAM), .Artist => .Some(FC_ART), .AlbumArtist => .Some(FC_AART), .Album => .Some(FC_ALB)
+        .Date => .Some(FC_DAY), .Genre => .Some(FC_GEN), .Track | .TrackTotal => .Some(FC_TRKN)
+        .Disc | .DiscTotal => .Some(FC_DISK), .Composer => .Some(FC_WRT), .Grouping => .Some(FC_GRP)
+        .Bpm => .Some(FC_TMPO), .Comment => .Some(FC_CMT), .Lyrics => .Some(FC_LYR), .Key => .None
+    }
+}
+
+priv fn read_ilst_data_children(data: [u8], atom: Mp4Box) -> Vec<(u32, Vec<u8>)> {
+    let children = parse_mp4_boxes(data, atom.start + atom.header_len, atom.end)
+    let out: Vec<(u32, Vec<u8>)> = []
+    for i in 0..children.len() {
+        let p = children[i].start + children[i].header_len
+        if children[i].fourcc == FC_DATA && p + 8u64 <= children[i].end {
+            out.push((std.bytes.load_u32_be(data, p), slice_to_vec(data, p + 8u64, children[i].end)))
+        }
+    }
+    move out
+}
+
+priv fn moov_has_mvex(moov_data: [u8], moov_hdr: u64) -> bool {
+    find_box(parse_mp4_boxes(moov_data, moov_hdr, moov_data.len), FC_MVEX).is_some()
+}
+
+pub fn m4a_is_fragmented(data: [u8]) -> bool {
+    let top = parse_mp4_boxes(data, 0u64, data.len)
+    for i in 0..top.len() {
+        if top[i].fourcc == FC_MOOF { return true }
+        if top[i].fourcc == FC_MOOV && moov_has_mvex(data[top[i].start..top[i].end], top[i].header_len) { return true }
+    }
+    false
+}
+
+priv fn find_child_box(data: [u8], parent: Mp4Box, fc: u32) -> Option<Mp4Box> {
+    find_box(parse_mp4_boxes(data, parent.start + parent.header_len, parent.end), fc)
+}
+
+priv fn parse_moov_tech(mut proj: MetadataProjection, moov_data: [u8], mc: Vec<Mp4Box>, file_size: u64) {
+    if find_box(mc, FC_MVHD) is .Some(mvhd) {
+        let p = mvhd.start + mvhd.header_len
+        if p + 20u64 <= mvhd.end {
+            let ver = moov_data[p]
+            let (ts, dur) = if ver == 0u8 {
+                (std.bytes.load_u32_be(moov_data, p + 12u64).to_u64(), std.bytes.load_u32_be(moov_data, p + 16u64).to_u64())
+            } else if ver == 1u8 && p + 32u64 <= mvhd.end {
+                (std.bytes.load_u32_be(moov_data, p + 20u64).to_u64(), std.bytes.load_u64_be(moov_data, p + 24u64))
+            } else { (0u64, 0u64) }
+            if ts > 0u64 { proj.tech.duration_ms = (dur * 1000u64) / ts }
+        }
+    }
+    for i in 0..mc.len() {
+        if mc[i].fourcc != FC_TRAK { continue }
+        let .Some(mdia) = find_child_box(moov_data, mc[i], FC_MDIA) else { continue }
+        let .Some(minf) = find_child_box(moov_data, mdia, FC_MINF) else { continue }
+        let .Some(stbl) = find_child_box(moov_data, minf, FC_STBL) else { continue }
+        let .Some(stsd) = find_child_box(moov_data, stbl, FC_STSD) else { continue }
+        let sp = stsd.start + stsd.header_len + 8u64
+        if sp + 36u64 <= stsd.end {
+            if std.bytes.load_u32_be(moov_data, sp + 4u64) == 0x616C6163u32 { proj.tech.format_label = "ALAC" }
+            let ch = std.bytes.load_u16_be(moov_data, sp + 24u64)
+            let sr = std.bytes.load_u16_be(moov_data, sp + 32u64)
+            if sr > 0u16 { proj.tech.sample_rate_hz = sr.to_u32() }
+            if ch > 0u16 && ch <= 16u16 { proj.tech.channels = ch.to_u8() }
+        }
+    }
+    if proj.tech.duration_ms > 0u64 { proj.tech.bitrate_kbps = ((file_size * 8u64) / proj.tech.duration_ms).to_u32() }
+}
+
+priv fn parse_m4a_moov(moov_data: [u8], moov_hdr: u64, has_moof: bool, file_size: u64) -> (MetadataProjection, WriteCap) {
+    let proj = MetadataProjection { tech: TechInfo { format_label: "M4A", tag_version: "MP4 ilst", file_size } }
+    let mc = parse_mp4_boxes(moov_data, moov_hdr, moov_data.len)
+    let is_frag = has_moof || find_box(mc, FC_MVEX).is_some()
+    let cap = if is_frag { WriteCap.ReadOnly { reason: "Fragmented MP4 layout is read-only" } } else { WriteCap.ReadWrite }
+    parse_moov_tech(mut proj, moov_data, mc, file_size)
+
+    if find_box(mc, FC_UDTA) is .Some(udta) {
+        let uc = parse_mp4_boxes(moov_data, udta.start + udta.header_len, udta.end)
+        if find_box(uc, FC_META) is .Some(meta) {
+            let mb = meta.start + meta.header_len + 4u64
+            if mb <= meta.end {
+                if find_box(parse_mp4_boxes(moov_data, mb, meta.end), FC_ILST) is .Some(ilst) {
+                    let atoms = parse_mp4_boxes(moov_data, ilst.start + ilst.header_len, ilst.end)
+                    for i in 0..atoms.len() {
+                        let a = atoms[i]
+                        if a.fourcc == FC_COVR {
+                            let datas = read_ilst_data_children(moov_data, a)
+                            for d in 0..datas.len() {
+                                let img = datas[d].1.clone()
+                                let mime = if datas[d].0 == 14u32 { "image/png" } else { "image/jpeg" }
+                                let dims = probe_picture_dims(img.view_of())
+                                let pic = Picture { role: if d == 0u64 { .FrontCover } else { .Other }, mime, description: "", data: move img, width: dims.0, height: dims.1 }
+                                proj.raw_records.push(RawRecord { kind: "MP4", key: "covr", preview: format_pic_preview(pic), preserved: true })
+                                proj.pictures.push(move pic)
+                            }
+                        } else if a.fourcc == FC_DASH {
+                            let subs = parse_mp4_boxes(moov_data, a.start + a.header_len, a.end)
+                            let (mean_s, name_s, val_s) = ("", "", "")
+                            for s in 0..subs.len() {
+                                let sb = subs[s]
+                                let hdr_end = sb.start + sb.header_len
+                                if sb.fourcc == FC_MEAN && hdr_end + 4u64 <= sb.end { mean_s = bytes_to_str(moov_data, hdr_end + 4u64, sb.end) }
+                                else if sb.fourcc == FC_NAME && hdr_end + 4u64 <= sb.end { name_s = bytes_to_str(moov_data, hdr_end + 4u64, sb.end) }
+                                else if sb.fourcc == FC_DATA && hdr_end + 8u64 <= sb.end { val_s = bytes_to_str(moov_data, hdr_end + 8u64, sb.end) }
+                            }
+                            proj.raw_records.push(RawRecord {
+                                kind: "----",
+                                key: "${mean_s}:${name_s}",
+                                preview: if val_s.len() > 48u64 { "${val_s.len()} bytes" } else { val_s },
+                                preserved: true,
+                            })
+                        } else {
+                            let datas = read_ilst_data_children(moov_data, a)
+                            match ilst_atom_to_field(a.fourcc) {
+                                .Some(fid) => {
+                                    for d in 0..datas.len() {
+                                        let bs = datas[d].1.view_of()
+                                        if (fid == .Track || fid == .Disc) && bs.len >= 6u64 {
+                                            let num = std.bytes.load_u16_be(bs, 2u64)
+                                            let tot = std.bytes.load_u16_be(bs, 4u64)
+                                            if num > 0u16 { proj.push_value(fid, "${num}") }
+                                            if tot > 0u16 { proj.push_value(if fid == .Track { .TrackTotal } else { .DiscTotal }, "${tot}") }
+                                        } else if fid == .Bpm && bs.len >= 2u64 {
+                                            let bpm = std.bytes.load_u16_be(bs, 0u64)
+                                            if bpm > 0u16 { proj.push_value(.Bpm, "${bpm}") }
+                                        } else if fid != .Track && fid != .Disc && fid != .Bpm {
+                                            let txt = std.bytes.Bytes.from_vec(datas[d].1.clone()).into_str_lossy()
+                                            if !txt.is_empty() { proj.push_value(fid, txt.clone()) }
+                                            proj.raw_records.push(RawRecord { kind: "MP4", key: fourcc_str(a.fourcc), preview: txt, preserved: true })
+                                        }
+                                    }
+                                }
+                                .None => proj.raw_records.push(RawRecord { kind: "MP4", key: fourcc_str(a.fourcc), preview: "${a.end - a.start} bytes (preserved)", preserved: true })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (move proj, move cap)
+}
+
+pub fn parse_m4a(data: [u8]) -> (MetadataProjection, WriteCap) fails { TagError } {
+    let top = parse_mp4_boxes(data, 0u64, data.len)
+    if top.is_empty() { fail .Malformed { detail: "Not a valid ISO BMFF / MP4 file" } }
+    let has_moof = find_box(top, FC_MOOF).is_some()
+    let .Some(moov) = find_box(top, FC_MOOV) else { fail .Malformed { detail: "Missing moov box in MP4 file" } }
+    parse_m4a_moov(data[moov.start..moov.end], moov.header_len, has_moof, data.len)
+}
+
+// Streaming M4A/MP4 metadata reader: walks top-level box headers via pread, SKIPS mdat completely!
+pub fn parse_m4a_fd(fd: std.os.Fd, file_size: u64) -> (MetadataProjection, WriteCap) needs { std.sys.Fs } fails { TagError, std.sys.IoError } {
+    let pos: u64 = 0u64
+    let has_moof = false
+    let moov_opt: Option<Mp4Box> = .None
+    let saw_box = false
+    while pos + 8u64 <= file_size {
+        let h8 = std.sys.Fs.read_exact_at(fd, pos, 8u64)?
+        let sz32 = std.bytes.load_u32_be(h8.view_of(), 0u64).to_u64()
+        let fc = std.bytes.load_u32_be(h8.view_of(), 4u64)
+        let hdr: u64 = if sz32 == 1u64 { 16u64 } else { 8u64 }
+        let size = if sz32 == 1u64 {
+            if pos + 16u64 > file_size { break }
+            let ext = std.sys.Fs.read_exact_at(fd, pos + 8u64, 8u64)?
+            std.bytes.load_u64_be(ext.view_of(), 0u64)
+        } else if sz32 == 0u64 { file_size - pos } else { sz32 }
+        if size < hdr || size > file_size - pos { break }
+        saw_box = true
+        if fc == FC_MOOF { has_moof = true }
+        else if fc == FC_MOOV && moov_opt.is_none() {
+            moov_opt = .Some(Mp4Box { fourcc: fc, start: pos, header_len: hdr, end: pos + size })
+        }
+        pos += size
+    }
+    if !saw_box { fail .Malformed { detail: "Not a valid ISO BMFF / MP4 file" } }
+    let .Some(moov) = moov_opt else { fail .Malformed { detail: "Missing moov box in MP4 file" } }
+    let moov_len = moov.end - moov.start
+    if moov_len > MAX_META_BYTES { fail .Unsupported { detail: "MP4 moov box exceeds limit" } }
+    let moov_bytes = std.sys.Fs.read_exact_at(fd, moov.start, moov_len)?
+    parse_m4a_moov(moov_bytes.view_of(), moov.header_len, has_moof, file_size)
+}
+
+priv fn make_box(fc: u32, payload: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(8u64 + payload.len)
+    out.push_u32_be((8u64 + payload.len).to_u32())
+    out.push_u32_be(fc)
+    out.push_bytes(payload)
+    out.into_vec()
+}
+
+priv fn make_ilst_data_box(dtype: u32, val: [u8]) -> Vec<u8> {
+    let body = std.bytes.Bytes.with_capacity(8u64 + val.len)
+    body.push_u32_be(dtype)
+    body.push_u32_be(0u32)
+    body.push_bytes(val)
+    make_box(FC_DATA, body.view_of())
+}
+
+priv fn make_ilst_text_atom(fc: u32, values: Vec<str>) -> Vec<u8> {
+    let body = std.bytes.Bytes.with_capacity(64u64)
+    for i in 0..values.len() {
+        body.push_bytes(make_ilst_data_box(1u32, std.bytes.of_str(values[i]).view_of()).view_of())
+    }
+    make_box(fc, body.view_of())
+}
+
+priv fn make_ilst_pair_atom(fc: u32, num: u16, tot: u16, pad8: bool) -> Vec<u8> {
+    let v = std.bytes.Bytes.with_capacity(8u64)
+    v.push_u16_be(0u16)
+    v.push_u16_be(num)
+    v.push_u16_be(tot)
+    if pad8 { v.push_u16_be(0u16) }
+    make_box(fc, make_ilst_data_box(0u32, v.view_of()).view_of())
+}
+
+priv fn make_default_hdlr_mdir() -> Vec<u8> {
+    let body = std.bytes.Bytes.with_capacity(26u64)
+    body.push_u32_be(0u32)
+    body.push_u32_be(0u32)
+    body.push_u32_be(0x6D646972u32)
+    body.push_u32_be(0x6170706Cu32)
+    body.push_u32_be(0u32)
+    body.push_u32_be(0u32)
+    body.push_byte(0u8)
+    make_box(FC_HDLR, body.view_of())
+}
+
+priv fn make_meta_with_ilst(ilst_bytes: [u8]) -> Vec<u8> {
+    let meta_out = std.bytes.Bytes.with_capacity(64u64 + ilst_bytes.len)
+    meta_out.push_u32_be(0u32)
+    meta_out.push_bytes(make_default_hdlr_mdir().view_of())
+    meta_out.push_bytes(ilst_bytes)
+    make_box(FC_META, meta_out.view_of())
+}
+
+priv fn parse_u16_or_zero(s: str) -> u16 {
+    let n_opt: Option<u64> = try std.num.parse_u64(s.trim())
+    let n = n_opt ?? 0u64
+    if n <= 65535u64 { n.to_u16() } else { 0u16 }
+}
+
+priv fn write_u32_be(mut buf: Vec<u8>, off: u64, nv: u32) {
+    buf[off] = ((nv >> 24u32) & 0xFFu32).to_u8()
+    buf[off + 1u64] = ((nv >> 16u32) & 0xFFu32).to_u8()
+    buf[off + 2u64] = ((nv >> 8u32) & 0xFFu32).to_u8()
+    buf[off + 3u64] = (nv & 0xFFu32).to_u8()
+}
+
+priv fn adjust_moov_chunk_offsets(mut moov_buf: Vec<u8>, from: u64, to: u64, threshold: u64, delta: i64) fails { TagError } {
+    let boxes = parse_mp4_boxes(moov_buf.view_of(), from, to)
+    for i in 0..boxes.len() {
+        let b = boxes[i]
+        let fc = b.fourcc
+        if fc == FC_TRAK || fc == FC_MDIA || fc == FC_MINF || fc == FC_STBL {
+            adjust_moov_chunk_offsets(mut moov_buf, b.start + b.header_len, b.end, threshold, delta)?
+        } else if fc == FC_STCO || fc == FC_CO64 {
+            let p = b.start + b.header_len
+            let stride: u64 = if fc == FC_CO64 { 8u64 } else { 4u64 }
+            if p + 8u64 <= b.end {
+                let count = std.bytes.load_u32_be(moov_buf.view_of(), p + 4u64).to_u64()
+                for j in 0..count {
+                    let off = p + 8u64 + j * stride
+                    if off + stride > b.end { break }
+                    let old = if fc == FC_CO64 { std.bytes.load_u64_be(moov_buf.view_of(), off) }
+                              else { std.bytes.load_u32_be(moov_buf.view_of(), off).to_u64() }
+                    if old < threshold { continue }
+                    let shifted = old.to_i64() + delta
+                    if shifted < 0i64 { fail .Malformed { detail: "Negative chunk offset" } }
+                    if fc == FC_STCO {
+                        if shifted > 0xFFFF_FFFFi64 { fail .Unsupported { detail: "MP4 stco offset overflow requires co64 promotion" } }
+                        write_u32_be(mut moov_buf, off, shifted.to_u64().to_u32())
+                    } else {
+                        let nv = shifted.to_u64()
+                        write_u32_be(mut moov_buf, off, (nv >> 32u64).to_u32())
+                        write_u32_be(mut moov_buf, off + 4u64, (nv & 0xFFFF_FFFFu64).to_u32())
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn push_ilst_pair(mut out: std.bytes.Bytes, fc: u32, saved: MetadataProjection, staged: StagedEdits, nf: FieldId, tf: FieldId, pad8: bool) {
+    let (num, tot) = (parse_u16_or_zero(staged.effective_first(saved, nf)), parse_u16_or_zero(staged.effective_first(saved, tf)))
+    if num > 0u16 || tot > 0u16 { out.push_bytes(make_ilst_pair_atom(fc, num, tot, pad8).view_of()) }
+}
+
+priv fn make_covr_data_box(mime: str, img: [u8]) -> Vec<u8> {
+    make_ilst_data_box(if mime.contains("png") { 14u32 } else { 13u32 }, img)
+}
+
+priv fn rebuild_ilst(data: [u8], existing_ilst: Option<Mp4Box>, saved: MetadataProjection, staged: StagedEdits) -> Vec<u8> {
+    let track_touched = staged.field_op(.Track) != .Keep || staged.field_op(.TrackTotal) != .Keep
+    let disc_touched = staged.field_op(.Disc) != .Keep || staged.field_op(.DiscTotal) != .Keep
+    let out = std.bytes.Bytes.with_capacity(256u64)
+    let had_covr = false
+
+    if existing_ilst is .Some(ilst) {
+        let atoms = parse_mp4_boxes(data, ilst.start + ilst.header_len, ilst.end)
+        for i in 0..atoms.len() {
+            let a = atoms[i]
+            if a.fourcc == FC_COVR {
+                had_covr = true
+                if staged.art is .Keep {
+                    out.push_bytes(data[a.start..a.end])
+                } else {
+                    let datas = read_ilst_data_children(data, a)
+                    let cb = std.bytes.Bytes.with_capacity(64u64)
+                    if staged.art is .SetFront { mime, data: img, .. } {
+                        cb.push_bytes(make_covr_data_box(mime, img.view_of()).view_of())
+                    }
+                    for d in 1..datas.len() {
+                        cb.push_bytes(make_ilst_data_box(datas[d].0, datas[d].1.view_of()).view_of())
+                    }
+                    if !cb.is_empty() { out.push_bytes(make_box(FC_COVR, cb.view_of()).view_of()) }
+                }
+            } else if (a.fourcc == FC_TRKN && track_touched) || (a.fourcc == FC_DISK && disc_touched) {
+                // Replaced below
+            } else {
+                let keep = match ilst_atom_to_field(a.fourcc) { .Some(fid) => staged.field_op(fid) is .Keep, .None => true }
+                if keep { out.push_bytes(data[a.start..a.end]) }
+            }
+        }
+    }
+
+    if !had_covr && staged.art is .SetFront { mime, data: img, .. } {
+        out.push_bytes(make_box(FC_COVR, make_covr_data_box(mime, img.view_of()).view_of()).view_of())
+    }
+    if track_touched { push_ilst_pair(mut out, FC_TRKN, saved, staged, .Track, .TrackTotal, true) }
+    if disc_touched { push_ilst_pair(mut out, FC_DISK, saved, staged, .Disc, .DiscTotal, false) }
+
+    let fields: Vec<FieldId> = [.Title, .Artist, .AlbumArtist, .Album, .Date, .Genre, .Composer, .Grouping, .Bpm, .Comment, .Lyrics]
+    for i in 0..fields.len() {
+        let fid = fields[i]
+        if staged.field_op(fid) is .Set { values } && !values.is_empty() {
+            if fid == .Bpm {
+                let bpm = parse_u16_or_zero(values[0].clone())
+                if bpm > 0u16 {
+                    let v = std.bytes.Bytes.with_capacity(2u64)
+                    v.push_u16_be(bpm)
+                    out.push_bytes(make_box(FC_TMPO, make_ilst_data_box(21u32, v.view_of()).view_of()).view_of())
+                }
+            } else if field_to_ilst_atom(fid) is .Some(fc) {
+                out.push_bytes(make_ilst_text_atom(fc, values).view_of())
+            }
+        }
+    }
+    make_box(FC_ILST, out.view_of())
+}
+
+// Selective non-destructive patcher for ISO BMFF M4A/MP4/ALAC.
+pub fn patch_m4a(data: [u8], saved: MetadataProjection, staged: StagedEdits) -> Vec<u8> fails { TagError } {
+    if m4a_is_fragmented(data) { fail .Unsupported { detail: "Fragmented MP4 layout is read-only" } }
+    let top = parse_mp4_boxes(data, 0u64, data.len)
+    let moov_idx: Option<u64> = .None
+    for i in 0..top.len() {
+        if top[i].fourcc == FC_MOOV { moov_idx = .Some(i); break }
+    }
+    let .Some(mi) = moov_idx else { fail .Malformed { detail: "Missing moov box in MP4 file" } }
+    let moov = top[mi]
+    let mc = parse_mp4_boxes(data, moov.start + moov.header_len, moov.end)
+
+    let new_udta = match find_box(mc, FC_UDTA) {
+        .Some(udta) => {
+            let uc = parse_mp4_boxes(data, udta.start + udta.header_len, udta.end)
+            let ub = std.bytes.Bytes.with_capacity(256u64)
+            let had_meta = false
+            for i in 0..uc.len() {
+                if uc[i].fourcc == FC_META {
+                    had_meta = true
+                    let meta = uc[i]
+                    let mbs = meta.start + meta.header_len + 4u64
+                    let mtc = if mbs <= meta.end { parse_mp4_boxes(data, mbs, meta.end) } else { [] }
+                    let mo = std.bytes.Bytes.with_capacity(256u64)
+                    mo.push_u32_be(0u32)
+                    let had_ilst = false
+                    for j in 0..mtc.len() {
+                        if mtc[j].fourcc == FC_ILST {
+                            had_ilst = true
+                            mo.push_bytes(rebuild_ilst(data, .Some(mtc[j]), saved, staged).view_of())
+                        } else if mtc[j].fourcc != FC_FREE {
+                            mo.push_bytes(data[mtc[j].start..mtc[j].end])
+                        }
+                    }
+                    if !had_ilst { mo.push_bytes(rebuild_ilst(data, .None, saved, staged).view_of()) }
+                    ub.push_bytes(make_box(FC_META, mo.view_of()).view_of())
+                } else {
+                    ub.push_bytes(data[uc[i].start..uc[i].end])
+                }
+            }
+            if !had_meta { ub.push_bytes(make_meta_with_ilst(rebuild_ilst(data, .None, saved, staged).view_of()).view_of()) }
+            make_box(FC_UDTA, ub.view_of())
+        }
+        .None => make_box(FC_UDTA, make_meta_with_ilst(rebuild_ilst(data, .None, saved, staged).view_of()).view_of())
+    }
+
+    let moov_body = std.bytes.Bytes.with_capacity(moov.end - moov.start + 512u64)
+    let wrote_udta = false
+    for i in 0..mc.len() {
+        if mc[i].fourcc == FC_UDTA { wrote_udta = true; moov_body.push_bytes(new_udta.view_of()) }
+        else { moov_body.push_bytes(data[mc[i].start..mc[i].end]) }
+    }
+    if !wrote_udta { moov_body.push_bytes(new_udta.view_of()) }
+    let new_moov = make_box(FC_MOOV, moov_body.view_of())
+    let delta: i64 = new_moov.len().to_i64() - (moov.end - moov.start).to_i64()
+
+    let absorb_free = false
+    let new_free_len: u64 = 0u64
+    if mi + 1u64 < top.len() && top[mi + 1u64].fourcc == FC_FREE {
+        let avail: i64 = (top[mi + 1u64].end - top[mi + 1u64].start).to_i64() - delta
+        if avail == 0i64 || avail >= 8i64 { absorb_free = true; new_free_len = avail.to_u64() }
+    }
+    if !absorb_free && delta != 0i64 {
+        adjust_moov_chunk_offsets(mut new_moov, 8u64, new_moov.len(), moov.end, delta)?
+    }
+
+    let out = std.bytes.Bytes.with_capacity(data.len + 1024u64)
+    for i in 0..top.len() {
+        if i == mi {
+            out.push_bytes(new_moov.view_of())
+        } else if absorb_free && i == mi + 1u64 {
+            if new_free_len >= 8u64 {
+                out.push_u32_be(new_free_len.to_u32())
+                out.push_u32_be(FC_FREE)
+                for _z in 8..new_free_len { out.push_byte(0u8) }
+            }
+        } else {
+            out.push_bytes(data[top[i].start..top[i].end])
+        }
+    }
+    out.into_vec()
+}

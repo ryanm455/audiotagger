@@ -1,0 +1,180 @@
+namespace tagger.ops
+
+priv fn dummy_track(id: u64, name: str, title: str, artist: str, album: str, trk: str, writable: bool) -> tagger.tag.Track {
+    let saved = tagger.tag.MetadataProjection {}
+    if !title.is_empty() { saved.fields.insert(.Title, [title.clone()]) }
+    if !artist.is_empty() { saved.fields.insert(.Artist, [artist.clone()]) }
+    if !album.is_empty() { saved.fields.insert(.Album, [album.clone()]) }
+    if !trk.is_empty() { saved.fields.insert(.Track, [trk.clone()]) }
+    tagger.tag.Track {
+        id,
+        path: "/music/${name}",
+        filename: name.clone(),
+        parent_dir: "/music",
+        format: if writable { tagger.tag.AudioFormat.Flac } else { tagger.tag.AudioFormat.Wav },
+        cap: if writable { tagger.tag.WriteCap.ReadWrite } else { tagger.tag.WriteCap.ReadOnly { reason: "Read-only" } },
+        status: if writable { tagger.tag.FileStatus.Ready } else { tagger.tag.FileStatus.ReadOnly { reason: "Read-only" } },
+        saved: move saved,
+    }
+}
+
+test "ops: 5-state multi-select aggregation and explicit staged removal" {
+    let w = Workspace.new()
+    let id1 = w.add_track(dummy_track(0, "01.flac", "Song A", "A. Reed", "Live", "1", true))
+    let id2 = w.add_track(dummy_track(0, "02.flac", "Song B", "A. Reed", "", "2", true))
+    let id3 = w.add_track(dummy_track(0, "03.flac", "Song C", "A. Reed", "Studio", "3", true))
+    w.recompute_projection()
+    w.select_all_visible()
+
+    assert w.aggregate_field(.Artist) == .Shared { values: ["A. Reed"], dirty: false }
+    assert w.aggregate_field(.Genre) == .AllEmpty { dirty: false }
+    assert w.aggregate_field(.Album) == .MixedPartial { filled: 2u64, total: 3u64, dirty: false }
+    assert w.aggregate_field(.Title) == .MixedDifferent { distinct: 3u64, total: 3u64, dirty: false }
+
+    let _ = w.stage_remove_field([id1, id2, id3], .Album)
+    assert w.aggregate_field(.Album) == .StagedRemoval
+
+    assert w.undo().is_some()
+    assert w.aggregate_field(.Album) == .MixedPartial { filled: 2u64, total: 3u64, dirty: false }
+}
+
+test "ops: hidden-selection safety and mixed writability gating" {
+    let w = Workspace.new()
+    let id1 = w.add_track(dummy_track(0, "01.flac", "Night Train", "A. Reed", "Live", "1", true))
+    let id2 = w.add_track(dummy_track(0, "02.flac", "Station Road", "A. Reed", "Live", "2", true))
+    let id3 = w.add_track(dummy_track(0, "03.wav", "Bounce", "K. Sato", "Demo", "3", false))
+    w.recompute_projection()
+    w.select_all_visible()
+
+    let elig = w.selection_eligibility()
+    assert elig.is_mixed_compat()
+    assert elig.editable == 2u64 && elig.read_only == 1u64
+    w.narrow_to_editable()
+    assert w.selected_ids.len() == 2u64
+    assert w.selection_eligibility().can_edit_all()
+
+    w.set_query("Night")
+    assert w.visible_ids.len() == 1u64
+    assert w.selected_ids.len() == 1u64
+    assert w.selected_ids[0] == id1
+    assert w.last_deselected_hidden == 1u64
+
+    let _ = w.stage_field_values(w.selected_ids.clone(), .Genre, ["Jazz"], "Set Genre")
+    assert w.tracks[0].staged.effective_first(w.tracks[0].saved, .Genre) == "Jazz"
+    assert w.tracks[1].staged.effective_first(w.tracks[1].saved, .Genre) == ""
+    assert !w.tracks[1].is_modified()
+    let _ = id2
+    let _ = id3
+}
+
+test "ops: transform previews suppress no-ops, apply in 1 undo step, and autocomplete ranks by frequency" {
+    let w = Workspace.new()
+    let _ = w.add_track(dummy_track(0, "a.flac", "  hello world  ", "Jazz Band", "Album A", "", true))
+    let _ = w.add_track(dummy_track(0, "b.flac", "clean title", "Jazz Band", "Album B", "", true))
+    let _ = w.add_track(dummy_track(0, "c.flac", "another song", "Jazz Trio", "Album C", "", true))
+    w.recompute_projection()
+    w.select_all_visible()
+
+    let trim_p = w.preview_trim()
+    assert trim_p.rows.len() == 1u64
+    assert trim_p.rows[0].after == "hello world"
+    assert w.apply_preview(trim_p) == 1u64
+
+    let num_p = w.preview_auto_number(1u64, true)
+    assert num_p.rows.len() == 6u64
+    assert w.apply_preview(num_p) == 6u64
+    assert w.tracks[0].staged.effective_first(w.tracks[0].saved, .Track) == "1"
+    assert w.tracks[2].staged.effective_first(w.tracks[2].saved, .Track) == "3"
+    assert w.tracks[2].staged.effective_first(w.tracks[2].saved, .TrackTotal) == "3"
+
+    assert w.undo().is_some()
+    assert w.tracks[0].staged.effective_first(w.tracks[0].saved, .Track) == ""
+    assert w.tracks[2].staged.effective_first(w.tracks[2].saved, .Track) == ""
+
+    let sugg = w.suggest_values(.Artist, "jaz")
+    assert sugg.len() == 2u64
+    assert sugg[0] == "Jazz Band"
+    assert sugg[1] == "Jazz Trio"
+}
+
+test "ops: artwork deduplication across 50 tracks and post-save undo stages inverse relative to new baseline" {
+    let w = Workspace.new()
+    let ids: Vec<u64> = []
+    for i in 0..50u64 {
+        let id = w.add_track(dummy_track(0, "t${i}.flac", "Track ${i}", "Artist", "Album", "${i + 1}", true))
+        ids.push(id)
+    }
+    w.recompute_projection()
+    let art: Vec<u8> = [0xFFu8, 0xD8, 0xFF, 0xE0, 1, 2, 3, 4]
+    assert w.stage_front_art(ids, "image/jpeg", move art, 1000u32, 1000u32)
+    assert w.blobs.blobs.len() == 1u64
+    assert w.modified_track_count() == 50u64
+
+    assert w.undo().is_some()
+    assert w.modified_track_count() == 0u64
+
+    let _ = w.stage_field_values([ids[0]], .Title, ["Renamed Title"], "Edit Title")
+    assert w.tracks[0].is_modified()
+    w.tracks[0].saved.fields.insert(.Title, ["Renamed Title"])
+    w.tracks[0].staged.clear()
+    assert !w.tracks[0].is_modified()
+
+    assert w.undo().is_some()
+    assert w.tracks[0].saved.first(.Title) == "Renamed Title"
+    assert w.tracks[0].is_modified()
+    assert w.tracks[0].staged.effective_first(w.tracks[0].saved, .Title) == "Track 0"
+
+    assert w.redo().is_some()
+    assert !w.tracks[0].is_modified()
+}
+
+test "ops: 2,500-track stress test (add, index, merge sort, filter, select, aggregate, stage)" {
+    let w = Workspace.new()
+    let n: u64 = 2500u64
+    for i in 0..n {
+        let rev = n - i
+        let artist = if i % 2u64 == 0u64 { "Artist Alpha" } else { "Artist Beta" }
+        let album = "Album ${i % 10u64}"
+        let trk = if i % 5u64 == 0u64 { "" } else { "${rev}" }
+        let id = w.add_track(dummy_track(0u64, "track_${i}.flac", "Song ${rev}", artist, album, trk, true))
+        assert w.find_index(id) == .Some(i)
+    }
+    assert w.tracks.len() == n
+    assert w.has_path("/music/track_1234.flac")
+    assert !w.has_path("/music/nonexistent.flac")
+
+    // Dedup check is O(1)
+    let dup_id = w.add_track(dummy_track(0u64, "track_42.flac", "Dup", "X", "Y", "1", true))
+    assert dup_id == 43u64
+    assert w.tracks.len() == n
+
+    // Default Track numeric sort: missing tracks last, numeric ascending
+    w.recompute_projection()
+    assert w.visible_ids.len() == n
+    assert w.modified_track_count() == 0u64
+    let first_idx = w.find_index(w.visible_ids[0]) ?? 0u64
+    assert w.tracks[first_idx].staged.effective_first(w.tracks[first_idx].saved, .Track) == "1"
+    let last_idx = w.find_index(w.visible_ids[n - 1u64]) ?? 0u64
+    assert w.tracks[last_idx].staged.effective_first(w.tracks[last_idx].saved, .Track) == ""
+
+    // Sort by Title descending
+    w.toggle_sort(.Title)
+    w.toggle_sort(.Title)
+    assert w.visible_ids.len() == n
+
+    // Select all 2,500 tracks, aggregate mixed field, stage batch edit & undo
+    w.select_all_visible()
+    assert w.selected_ids.len() == n
+    assert w.is_selected(w.visible_ids[2499u64])
+    assert w.aggregate_field(.Artist) == .MixedDifferent { distinct: 2u64, total: n, dirty: false }
+    assert w.aggregate_field(.Album) == .MixedDifferent { distinct: 10u64, total: n, dirty: false }
+
+    assert w.stage_field_values(w.selected_ids.clone(), .Genre, ["Ambient"], "Set Genre")
+    assert w.modified_track_count() == n
+    assert w.undo().is_some()
+    assert w.modified_track_count() == 0u64
+
+    // Filter narrows cleanly
+    w.set_query("Song 99")
+    assert w.visible_ids.len() > 0u64 && w.visible_ids.len() < 200u64
+}

@@ -1,0 +1,38 @@
+namespace tagger.tag
+
+test "interop: real ffmpeg FLAC, MP3, and M4A files save cleanly via save_track" {
+    provide { std.sys.Host, std.os.Libc, CloudStatLive } {
+        assert is_supported_audio_path("real.flac")
+        let dir_opt = std.sys.Env.var("TAGGER_INTEROP_DIR")
+        let .Some(dir) = dir_opt else { return }
+
+        let flac_p = std.path.join(dir, "real.flac")
+        let mp3_p = std.path.join(dir, "real.mp3")
+        let m4a_p = std.path.join(dir, "real.m4a")
+
+        // 1. Real FLAC
+        let tf = load_track(1u64, flac_p, false)
+        assert tf.is_writable()
+        tf.staged.set_field(tf.saved, .Title, .Set { values: ["Blood FLAC Interop"] })
+        tf.staged.set_field(tf.saved, .Artist, .Set { values: ["A. Reed", "M. Vance"] })
+        tf.staged.set_field(tf.saved, .Album, .Set { values: ["Live at Basin"] })
+        assert save_track(tf) is .Saved { .. }
+
+        // 2. Real MP3
+        let tm = load_track(2u64, mp3_p, false)
+        assert tm.is_writable()
+        tm.staged.set_field(tm.saved, .Title, .Set { values: ["Blood MP3 Interop"] })
+        tm.staged.set_field(tm.saved, .Album, .Set { values: ["e\u{0336}t\u{0336}e\u{0336}r\u{0336}n\u{0336}a\u{0336}l\u{0336} sessions"] })
+        tm.staged.set_field(tm.saved, .Genre, .Set { values: ["Hip-Hop/Rap"] })
+        assert save_track(tm) is .Saved { .. }
+
+        // 3. Real M4A (AAC in ISO BMFF with moov + mdat + stco!)
+        let ta = load_track(3u64, m4a_p, false)
+        assert ta.is_writable()
+        ta.staged.set_field(ta.saved, .Title, .Set { values: ["Blood M4A Interop Long Title"] })
+        ta.staged.set_field(ta.saved, .Artist, .Set { values: ["K. Sato"] })
+        ta.staged.set_field(ta.saved, .Track, .Set { values: ["4"] })
+        ta.staged.set_field(ta.saved, .TrackTotal, .Set { values: ["12"] })
+        assert save_track(ta) is .Saved { .. }
+    }
+}

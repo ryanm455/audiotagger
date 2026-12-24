@@ -1,0 +1,1275 @@
+namespace tagger.app
+
+priv fn is_macos() -> bool { std.os.target_os() == 1u8 }
+priv fn mod_key_prefix() -> str { if is_macos() { "⌘" } else { "Ctrl+" } }
+
+priv fn reveal_label() -> str {
+    let os = std.os.target_os()
+    if os == 1u8 { "Reveal in Finder" }
+    else if os == 2u8 { "Show in Explorer" }
+    else { "Show in Files" }
+}
+
+priv fn text_st(mut v: ui.View<Msg>, color: ui.Color, font: ui.Font) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(color), font })
+}
+
+priv fn hairline_h(mut v: ui.View<Msg>, key: str, p: Palette) {
+    v.rect(key, ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(p.divider), corners: .Sharp }) })
+}
+
+priv fn agg_is_dirty(agg: tagger.ops.FieldAggregate) -> bool {
+    match agg {
+        .Shared { dirty, .. } => dirty
+        .AllEmpty { dirty } => dirty
+        .MixedPartial { dirty, .. } => dirty
+        .MixedDifferent { dirty, .. } => dirty
+        .StagedRemoval => true
+    }
+}
+
+priv fn field_placeholder(agg: tagger.ops.FieldAggregate, field: tagger.tag.FieldId) -> str {
+    let is_num = field == .Track || field == .TrackTotal || field == .Disc || field == .DiscTotal
+    match agg {
+        .MixedPartial { filled, total, .. } => if is_num { "Mixed" } else { "${filled} of ${total} filled" }
+        .MixedDifferent { distinct, .. } => if is_num { "Mixed" } else { "Multiple (${distinct} distinct)" }
+        .StagedRemoval => "Will remove on Save"
+        _ => ""
+    }
+}
+
+priv fn pic_desc(pic: tagger.tag.Picture) -> str {
+    let fmt_s = if pic.mime.contains("png") { "PNG" } else { "JPEG" }
+    let dims = if pic.width > 0u32 { "${pic.width}×${pic.height} · " } else { "" }
+    "${dims}${fmt_s} · ${tagger.tag.format_bytes_human(pic.data.len())}"
+}
+
+priv fn btn_box_impl(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    h: f32,
+    fill: bool,
+    disabled: bool,
+    disabled_op: f32,
+    fg: ui.Color,
+    font: ui.Font,
+    style: ui.Style,
+    move msg: Msg,
+) {
+    let w: ui.Sizing = if fill { .Fill } else { .Hug }
+    if disabled {
+        let _ = move msg
+        let dis_st = v.style(ui.Style {
+            bg: style.bg,
+            border: style.border,
+            border_w: style.border_w,
+            radius: style.radius,
+            pad: style.pad,
+            opacity: disabled_op,
+        })
+        v.row(key, ui.Box { w, h: .Fixed { pt: h }, align: .Center, justify: .Center, style: dis_st }) { mut v =>
+            v.describe(ui.DISABLED, "")
+            v.text("lbl", label, text_st(mut v, fg, font))
+        }
+        return
+    }
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style { color: .Some(fg), font, focus_for: id, ..style })
+    v.button_box(key, label, w, .Fixed { pt: h }, st, move msg)
+}
+
+priv fn btn_primary(mut v: ui.View<Msg>, key: str, label: str, disabled: bool, fill: bool, p: Palette, move msg: Msg) {
+    let st = ui.Style { bg: .Some(p.accent), hover_bg: .Some(p.accent_hover), pressed_bg: .Some(p.accent_pressed), radius: 6.0, pad: ui.Insets.xy(12.0, 5.0) }
+    btn_box_impl(mut v, key, label, 28.0, fill, disabled, 0.36, p.on_accent, ui.Font.aligned(12.0, ui.FACE_SEMIBOLD, .Center), st, move msg)
+}
+
+priv fn btn_secondary(mut v: ui.View<Msg>, key: str, label: str, disabled: bool, fill: bool, p: Palette, move msg: Msg) {
+    let hover = ui.Color.over_srgb(p.elevated, p.title, 0.06)
+    let pressed = ui.Color.over_srgb(p.elevated, p.title, 0.12)
+    let st = ui.Style {
+        bg: .Some(p.elevated),
+        hover_bg: .Some(hover),
+        pressed_bg: .Some(pressed),
+        border: .Some(p.border),
+        hover_border: .Some(p.border_strong),
+        border_w: 1.0,
+        radius: 6.0,
+        pad: ui.Insets.xy(9.0, 4.0),
+    }
+    let fg = if disabled { p.text } else { p.title }
+    btn_box_impl(mut v, key, label, 26.0, fill, disabled, 0.40, fg, ui.Font.aligned(11.5, ui.FACE_MEDIUM, .Center), st, move msg)
+}
+
+priv fn btn_ghost(mut v: ui.View<Msg>, key: str, label: str, disabled: bool, fill: bool, p: Palette, move msg: Msg) {
+    let st = ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(p.hover), pressed_bg: .Some(p.pressed), hover_color: .Some(p.title), radius: 6.0, pad: ui.Insets.xy(7.0, 4.0) }
+    let fg = if disabled { p.quiet } else { p.text }
+    btn_box_impl(mut v, key, label, 26.0, fill, disabled, 0.36, fg, ui.Font.aligned(11.5, ui.FACE_MEDIUM, .Center), st, move msg)
+}
+
+priv fn btn_danger(mut v: ui.View<Msg>, key: str, label: str, p: Palette, move msg: Msg) {
+    let st = ui.Style {
+        bg: .Some(p.danger_soft),
+        hover_bg: .Some(ui.Color.with_alpha(p.danger, 0.22)),
+        border: .Some(ui.Color.with_alpha(p.danger, 0.35)),
+        border_w: 1.0,
+        radius: 6.0,
+        pad: ui.Insets.xy(10.0, 5.0),
+    }
+    btn_box_impl(mut v, key, label, 28.0, false, false, 1.0, p.danger, ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center), st, move msg)
+}
+
+priv fn draw_icon_btn(key: str, sym: str, box_sz: f32, glyph_sz: f32, col: ui.Color, p: Palette, move msg: Msg, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(p.hover), radius: 5.0 })
+    v.row(key, ui.Box { w: .Fixed { pt: box_sz }, h: .Fixed { pt: box_sz }, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.system_symbol("ic", sym, glyph_sz, glyph_sz - 1.0, ui.FACE_SEMIBOLD, ui.IconTint.Color { color: col })
+    }
+}
+
+priv fn draw_revert_icon(key: str, p: Palette, move msg: Msg, mut v: ui.View<Msg>) {
+    draw_icon_btn(key, "arrow.uturn.backward", 18.0, 11.0, p.quiet, p, move msg, mut v)
+}
+
+priv fn draw_art_box_thumb(
+    key: str,
+    sz: f32,
+    img_opt: Option<ui.ImageId>,
+    sym: str,
+    sym_sz: f32,
+    sym_col: ui.Color,
+    st: ui.StyleId,
+    mut v: ui.View<Msg>,
+) {
+    v.row(key, ui.Box { w: .Fixed { pt: sz }, h: .Fixed { pt: sz }, align: .Center, justify: .Center, style: st }) { mut v =>
+        if img_opt is .Some(id) {
+            v.image("img", ui.Size { w: sz, h: sz }, id)
+        } else {
+            v.system_symbol("s", sym, sym_sz, sym_sz - 1.0, ui.FACE_REGULAR, ui.IconTint.Color { color: sym_col })
+        }
+    }
+}
+
+priv fn emit_backdrop_scrim(move on_close: Msg, mut v: ui.View<Msg>) {
+    v.key(.Escape, ui.Mods {}, on_close.clone())
+    v.rect("backdrop", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+    v.on_click(on_close.clone())
+    v.decorative()
+}
+
+priv fn draw_empty_state(p: Palette, mut v: ui.View<Msg>) {
+    v.col("empty_wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.col("empty_hero", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 12.0 }) { mut v =>
+            let badge_st = v.style(ui.Style { bg: .Some(p.raised), border: .Some(p.border), border_w: 1.0, radius: 14.0, corners: .Squircle })
+            draw_art_box_thumb("hero_icon_box", 52.0, .None, "music.note", 24.0, p.quiet, badge_st, mut v)
+            v.col("hero_copy", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 5.0 }) { mut v =>
+                v.text("h_title", "Open your audio files", text_st(mut v, p.title, font_hero_title()))
+                v.text("h_sub", "Edit tags and artwork in one place.", text_st(mut v, p.quiet, font_row()))
+            }
+            v.row("cta_row", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center, pad: ui.Insets { top: 4.0 } }) { mut v =>
+                let cta_st = ui.Style { bg: .Some(p.accent), hover_bg: .Some(p.accent_hover), pressed_bg: .Some(p.accent_pressed), radius: 7.0, pad: ui.Insets.xy(16.0, 7.0) }
+                btn_box_impl(mut v, "open_cta", "Open Files or Folder…", 34.0, false, false, 1.0, p.on_accent, ui.Font.aligned(12.5, ui.FACE_SEMIBOLD, .Center), cta_st, .OpenRequested)
+                ui.kit.kbd(mut v, "k_open", "${mod_key_prefix()}O", p.theme)
+            }
+            v.text("fmts", "FLAC · MP3 · M4A · Read-only: WAV · AIFF · OGG", v.style(ui.Style { color: .Some(p.faint), font: font_caption(), pad: ui.Insets { top: 4.0 } }))
+        }
+    }
+}
+
+priv fn draw_toolbar(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let lead_pad: f32 = if is_macos() { 82.0 } else { 12.0 }
+    let tb_h: f32 = if is_macos() { 52.0 } else { 48.0 }
+    let tb_st = v.style(ui.Style { bg: .Some(p.raised), pad: ui.Insets { left: lead_pad, top: 0.0, right: 12.0, bottom: 0.0 } })
+    let ghost_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(p.hover), pressed_bg: .Some(p.pressed), radius: 6.0, pad: ui.Insets.xy(9.0, 0.0) })
+
+    v.row("toolbar", ui.Box { w: .Fill, h: .Fixed { pt: tb_h }, gap: 8.0, align: .Center, style: tb_st }) { mut v =>
+        v.row("open_btn", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, gap: 6.0, align: .Center, style: ghost_st }) { mut v =>
+            v.on_click(.OpenRequested)
+            v.system_symbol("ic", "folder", 13.0, 12.0, ui.FACE_MEDIUM, ui.IconTint.Color { color: p.quiet })
+            v.text("lbl", "Open…", text_st(mut v, p.text, font_label_med()))
+        }
+
+        let search_bg = v.style(ui.Style { bg: .Some(p.sunken), border: .Some(p.border_strong), border_w: 1.0, radius: 7.0, pad: ui.Insets { left: 9.0, top: 0.0, right: 4.0, bottom: 0.0 } })
+        v.row("search_well", ui.Box { w: .Fill, max_w: 440.0, min_w: 180.0, h: .Fixed { pt: 29.0 }, gap: 6.0, align: .Center, style: search_bg }) { mut v =>
+            v.system_symbol("s_ic", "magnifyingglass", 13.0, 11.5, ui.FACE_REGULAR, ui.IconTint.Color { color: p.quiet })
+            if !s.ws.active_filters.is_empty() {
+                let tok_lbl = if s.ws.active_filters.len() == 1u64 { "${tagger.ops.health_filter_label(s.ws.active_filters[0])} ×" } else { "${s.ws.active_filters.len()} filters ×" }
+                let tok_st = v.style(ui.Style { bg: .Some(p.accent_soft), hover_bg: .Some(ui.Color.with_alpha(p.accent, 0.24)), color: .Some(p.accent), radius: 4.0, pad: ui.Insets.xy(6.0, 2.0), font: font_caption_med() })
+                v.button_styled("active_filter_tok", tok_lbl, tok_st, .ClearFilters)
+            }
+            let sf_id = v.scope_id().child("search_input")
+            let sf_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(if s.search_field.value.is_empty() { p.quiet } else { p.title }), caret_ink: .Some(p.title), font: font_row(), focus_for: sf_id })
+            v.text_field("search_input", "Search tracks", s.search_field, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 22.0 }, style: sf_st }, { move ch => Msg.SearchChanged { change: move ch } })
+
+            let flt_on = !s.ws.active_filters.is_empty() || s.filter_open
+            let flt_st = v.style(ui.Style { bg: if flt_on { .Some(p.accent_soft) } else { .Some(ui.Color.clear()) }, hover_bg: .Some(if flt_on { ui.Color.with_alpha(p.accent, 0.24) } else { p.hover }), radius: 5.0, pad: ui.Insets.xy(5.0, 3.0) })
+            v.row("filter_btn", ui.Box { w: .Hug, h: .Fixed { pt: 22.0 }, align: .Center, justify: .Center, style: flt_st }) { mut v =>
+                v.on_click(.ToggleFilterPopover)
+                v.system_symbol("ic", "line.3.horizontal.decrease", 13.0, 12.0, ui.FACE_MEDIUM, ui.IconTint.Color { color: if flt_on { p.accent } else { p.quiet } })
+            }
+        }
+
+        v.space()
+
+        let act_st = v.style(ui.Style { bg: if s.actions_open { .Some(p.hover) } else { .Some(ui.Color.clear()) }, hover_bg: .Some(p.hover), pressed_bg: .Some(p.pressed), radius: 6.0, pad: ui.Insets.xy(9.0, 0.0) })
+        v.row("actions_btn", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, gap: 5.0, align: .Center, style: act_st }) { mut v =>
+            v.on_click(.ToggleActionsPopover)
+            v.text("lbl", "Actions", text_st(mut v, p.text, font_label_med()))
+            v.system_symbol("ch", "chevron.down", 10.0, 9.0, ui.FACE_SEMIBOLD, ui.IconTint.Color { color: p.quiet })
+        }
+
+        let mod_n = s.ws.modified_track_count()
+        if mod_n > 0u64 {
+            let mod_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(p.accent_soft), radius: 6.0, pad: ui.Insets.xy(8.0, 0.0) })
+            v.row("mod_count_btn", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, gap: 6.0, align: .Center, style: mod_st }) { mut v =>
+                v.on_click(.OpenDiffDrawer)
+                v.rect("dot", ui.Box { w: .Fixed { pt: 6.5 }, h: .Fixed { pt: 6.5 }, style: v.style(ui.Style { bg: .Some(p.accent), corners: .Circle }) })
+                v.text("lbl", "${mod_n} modified", text_st(mut v, p.accent, font_label_med()))
+            }
+        }
+
+        btn_primary(mut v, "save_all_btn", "Save All", mod_n == 0u64 && !s.draft_dirty, false, p, .SaveAll)
+    }
+}
+
+priv fn sort_suffix(s: AppState, col: tagger.ops.SortCol) -> str {
+    if s.ws.sort_col != col { "" } else if s.ws.sort_asc { " ▴" } else { " ▾" }
+}
+
+priv fn draw_static_hdr_cell(key: str, label: str, w: f32, right: bool, p: Palette, mut v: ui.View<Msg>) {
+    let justify: ui.Justify = if right { .End } else { .Start }
+    let font = if right { font_hdr_right() } else { font_hdr_left() }
+    v.row(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 22.0 }, align: .Center, justify, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
+        v.text("t", label, text_st(mut v, p.quiet, font))
+    }
+}
+
+priv fn draw_table_cell(
+    key: str,
+    w: ui.Sizing,
+    val: str,
+    right: bool,
+    empty_st: ui.StyleId,
+    val_st: ui.StyleId,
+    cell_clip: ui.StyleId,
+    mut v: ui.View<Msg>,
+) {
+    let empty = val.is_empty()
+    let justify: ui.Justify = if right { .End } else { .Start }
+    v.row(key, ui.Box { w, h: .Fixed { pt: 22.0 }, align: .Center, justify, style: cell_clip }) { mut v =>
+        v.text("v", if empty { "—" } else { val }, if empty && !right { empty_st } else { val_st })
+    }
+}
+
+priv fn draw_track_table(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let narrow = s.viewport_w < 960.0
+    let hdr_st = v.style(ui.Style { bg: .Some(p.raised), pad: ui.Insets.xy(8.0, 0.0) })
+    let th_l_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(p.hover), color: .Some(p.quiet), hover_color: .Some(p.title), font: font_hdr_left(), radius: 4.0, pad: ui.Insets.xy(5.0, 4.0) })
+    let th_r_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(p.hover), color: .Some(p.quiet), hover_color: .Some(p.title), font: font_hdr_right(), radius: 4.0, pad: ui.Insets.xy(5.0, 4.0) })
+
+    v.col("table_pane", ui.Box.fill()) { mut v =>
+        v.row("table_hdr", ui.Box { w: .Fill, h: .Fixed { pt: 30.0 }, gap: 4.0, align: .Center, style: hdr_st }) { mut v =>
+            v.spacer("th_stat", .Fixed { pt: 16.0 }, .Fixed { pt: 1.0 })
+            v.row("th_art", ui.Box { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 22.0 }, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+                v.text("a", "Art", text_st(mut v, p.quiet, font_hdr_left()))
+            }
+            v.button_box("th_title", "Title${sort_suffix(s, .Title)}", .Fill, .Fixed { pt: 22.0 }, th_l_st, .ToggleSort { col: .Title })
+            v.button_box("th_artist", "Artist${sort_suffix(s, .Artist)}", .Fixed { pt: 132.0 }, .Fixed { pt: 22.0 }, th_l_st, .ToggleSort { col: .Artist })
+            if !narrow { v.button_box("th_album", "Album${sort_suffix(s, .Album)}", .Fixed { pt: 138.0 }, .Fixed { pt: 22.0 }, th_l_st, .ToggleSort { col: .Album }) }
+            if !narrow && s.show_col_genre { draw_static_hdr_cell("th_gen", "Genre", 92.0, false, p, mut v) }
+            if !narrow && s.show_col_bpm { draw_static_hdr_cell("th_bpm", "BPM", 48.0, true, p, mut v) }
+            if !narrow && s.show_col_key { draw_static_hdr_cell("th_key", "Key", 44.0, true, p, mut v) }
+            if !narrow && s.show_col_dur { draw_static_hdr_cell("th_dur", "Time", 48.0, true, p, mut v) }
+            v.button_box("th_track", "#${sort_suffix(s, .Track)}", .Fixed { pt: 36.0 }, .Fixed { pt: 22.0 }, th_r_st, .ToggleSort { col: .Track })
+            if !narrow { v.button_box("th_fmt", "Fmt${sort_suffix(s, .Format)}", .Fixed { pt: 52.0 }, .Fixed { pt: 22.0 }, th_r_st, .ToggleSort { col: .Format }) }
+        }
+        hairline_h(mut v, "hdr_div", p)
+
+        if s.ws.visible_ids.is_empty() {
+            v.col("no_results", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 10.0 }) { mut v =>
+                v.text("nr_txt", "No tracks match the current filter", text_st(mut v, p.quiet, font_row()))
+                btn_secondary(mut v, "nr_clear", "Clear filters", false, false, p, .ClearFilters)
+            }
+            return
+        }
+
+        let title_st = text_st(mut v, p.title, font_row_med())
+        let fallback_st = text_st(mut v, p.quiet, font_row())
+        let val_st = text_st(mut v, p.text, font_row())
+        let quiet_st = text_st(mut v, p.faint, font_row())
+        let num_st = text_st(mut v, p.quiet, font_row_right())
+        let fmt_st = text_st(mut v, p.quiet, ui.Font.aligned(11.0, ui.FACE_MEDIUM, .Right))
+        let cell_clip = v.style(ui.Style { clip_children: true, pad: ui.Insets.xy(5.0, 0.0) })
+        let dot_st = v.style(ui.Style { bg: .Some(p.accent), corners: .Circle })
+        let row_sel_st = v.style(ui.Style { bg: .Some(p.selected), pad: ui.Insets.xy(8.0, 0.0) })
+        let row_plain_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(p.hover), pad: ui.Insets.xy(8.0, 0.0) })
+        let row_cloud_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(p.hover), opacity: 0.72, pad: ui.Insets.xy(8.0, 0.0) })
+        let row_div_st = v.style(ui.Style { bg: .Some(p.border_subtle), corners: .Sharp })
+        let thumb_st = v.style(ui.Style { bg: .Some(p.sunken), border: .Some(p.border), border_w: 1.0, radius: 4.0, corners: .Rounded, clip_children: true })
+        let list_st = v.style(ui.Style { clip_children: true })
+
+        // True virtualized list: realizes ONLY visible rows + overscan whether 4 or 10,000+ tracks are loaded!
+        let at = s.vlist.shown()
+        let end = if at.end < s.ws.visible_ids.len() { at.end } else { s.ws.visible_ids.len() }
+
+        v.col("list_host", ui.Box.fill()) { mut v =>
+            v.on_input { move ev =>
+                match ev.kind {
+                    .Wheel { dy, .. } => .Send(.ScrollTable { dy })
+                    _ => .Pass
+                }
+            }
+            v.list("track_list", ui.Box { w: .Fill, h: .Fill, style: list_st }, at) { mut v =>
+                for row_i in at.first..end {
+                    let tid = s.ws.visible_ids[row_i]
+                    let .Some(idx) = s.ws.find_index(tid) else { continue }
+                    let t = s.ws.tracks[idx]
+                    let r_st = if s.ws.is_selected(tid) { row_sel_st } else if t.is_cloud_only() { row_cloud_st } else { row_plain_st }
+                    let thumb_id: Option<ui.ImageId> = match t.staged.effective_front_art(t.saved) {
+                        .Some(pic) => s.thumb_cache.lookup(art_fingerprint(pic))
+                        .None => .None
+                    }
+
+                    v.col_at("tr_wrap", tid, ui.Box { w: .Fill, h: .Fixed { pt: TABLE_ROW_H } }) { mut v =>
+                        v.row("tr", ui.Box { w: .Fill, h: .Fixed { pt: TABLE_ROW_H - 1.0 }, gap: 4.0, align: .Center, style: r_st }) { mut v =>
+                            v.row("st_cell", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center }) { mut v =>
+                                if t.is_modified() {
+                                    v.rect("dot", ui.Box { w: .Fixed { pt: 6.5 }, h: .Fixed { pt: 6.5 }, style: dot_st })
+                                } else if t.is_cloud_only() {
+                                    v.system_symbol("cld", "icloud", 12.0, 11.0, ui.FACE_REGULAR, ui.IconTint.Color { color: p.quiet })
+                                }
+                            }
+                            v.row("c_art", ui.Box { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 26.0 }, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+                                draw_art_box_thumb("th", 26.0, thumb_id, "music.note", 12.0, p.faint, thumb_st, mut v)
+                            }
+                            let t_txt = t.display_title()
+                            v.row("c_title", ui.Box { w: .Fill, h: .Fixed { pt: 22.0 }, align: .Center, style: cell_clip }) { mut v =>
+                                v.text("v", t_txt, if t.has_title() { title_st } else { fallback_st })
+                            }
+                            draw_table_cell("c_artist", .Fixed { pt: 132.0 }, t.staged.effective_first(t.saved, .Artist), false, quiet_st, val_st, cell_clip, mut v)
+                            if !narrow { draw_table_cell("c_album", .Fixed { pt: 138.0 }, t.staged.effective_first(t.saved, .Album), false, quiet_st, val_st, cell_clip, mut v) }
+                            if !narrow && s.show_col_genre { draw_table_cell("c_gen", .Fixed { pt: 92.0 }, t.staged.effective_first(t.saved, .Genre), false, quiet_st, val_st, cell_clip, mut v) }
+                            if !narrow && s.show_col_bpm { draw_table_cell("c_bpm", .Fixed { pt: 48.0 }, t.staged.effective_first(t.saved, .Bpm), true, quiet_st, num_st, cell_clip, mut v) }
+                            if !narrow && s.show_col_key { draw_table_cell("c_key", .Fixed { pt: 44.0 }, t.staged.effective_first(t.saved, .Key), true, quiet_st, num_st, cell_clip, mut v) }
+                            if !narrow && s.show_col_dur { draw_table_cell("c_dur", .Fixed { pt: 48.0 }, tagger.tag.format_duration(t.saved.tech.duration_ms), true, quiet_st, num_st, cell_clip, mut v) }
+                            draw_table_cell("c_trk", .Fixed { pt: 36.0 }, t.staged.effective_first(t.saved, .Track), true, quiet_st, num_st, cell_clip, mut v)
+                            if !narrow {
+                                v.row("c_fmt", ui.Box { w: .Fixed { pt: 52.0 }, h: .Fixed { pt: 22.0 }, gap: 3.0, align: .Center, justify: .End, style: cell_clip }) { mut v =>
+                                    if !t.is_writable() && !t.is_cloud_only() {
+                                        v.system_symbol("ro_ic", "lock.fill", 10.0, 9.0, ui.FACE_REGULAR, ui.IconTint.Color { color: p.faint })
+                                    }
+                                    v.text("v", tagger.tag.format_short_label(t.format), fmt_st)
+                                }
+                            }
+                        }
+                        v.on_input { move ev =>
+                            match ev.kind {
+                                .Down { button: .Left, clicks } => .Send(.SelectRow {
+                                    track_id: tid,
+                                    cmd: ev.mods.cmd || ev.mods.ctrl,
+                                    shift: ev.mods.shift,
+                                    double_click: clicks >= 2u32,
+                                })
+                                .Wheel { dy, .. } => .Send(.ScrollTable { dy })
+                                _ => .Pass
+                            }
+                        }
+                        v.rect("r_div", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: row_div_st })
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_field_label_row(
+    label: str,
+    dirty: bool,
+    is_rem: bool,
+    is_mixed: bool,
+    can_restore_ind: bool,
+    disabled: bool,
+    field: tagger.tag.FieldId,
+    p: Palette,
+    mut v: ui.View<Msg>,
+) {
+    let dot_st = v.style(ui.Style { bg: .Some(p.accent), corners: .Circle })
+    let link_st = v.style(ui.Style { color: .Some(p.accent), hover_bg: .Some(p.accent_soft), radius: 4.0, font: font_caption_med(), pad: ui.Insets.xy(4.0, 1.0) })
+    let quiet_btn_st = v.style(ui.Style { color: .Some(p.quiet), hover_color: .Some(p.title), hover_bg: .Some(p.hover), radius: 4.0, font: font_caption(), pad: ui.Insets.xy(4.0, 1.0) })
+
+    v.row("lbl_row", ui.Box { w: .Fill, h: .Fixed { pt: 18.0 }, gap: 6.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+        v.row("lbl_l", ui.Box { w: .Hug, gap: 5.0, align: .Center }) { mut v =>
+            if dirty { v.rect("d", ui.Box { w: .Fixed { pt: 5.5 }, h: .Fixed { pt: 5.5 }, style: dot_st }) }
+            v.text("l", label, text_st(mut v, p.quiet, font_label_med()))
+        }
+        v.row("lbl_r", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+            if is_rem {
+                v.button_styled("undo_rem", "Undo remove", link_st, .RevertField { field })
+            } else {
+                if can_restore_ind && !disabled { v.button_styled("rest_ind", "Restore individual", link_st, .RestoreFieldIndividual { field }) }
+                if dirty { draw_revert_icon("rev", p, .RevertField { field }, mut v) }
+                else if is_mixed && !disabled { v.button_styled("clr", "Clear all", quiet_btn_st, .ClearFieldForAll { field }) }
+            }
+        }
+    }
+}
+
+priv fn draw_single_input(s: AppState, p: Palette, field: tagger.tag.FieldId, key: str, disabled: bool, mut v: ui.View<Msg>) {
+    let agg = s.ws.aggregate_field(field)
+    let is_rem = agg is .StagedRemoval
+    let placeholder = field_placeholder(agg, field)
+    let tf = s.field_drafts.lookup(field) ?? ui.TextField {}
+    if disabled {
+        let ro_st = v.style(ui.Style { bg: .Some(p.base), border: .Some(p.border_subtle), border_w: 1.0, radius: 6.0, pad: ui.Insets.xy(9.0, 5.0), clip_children: true, opacity: 0.60 })
+        let shown = if !tf.value.is_empty() { tf.value.clone() } else if !placeholder.is_empty() { placeholder } else { "—" }
+        v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, style: ro_st }) { mut v =>
+            v.text("v", shown, text_st(mut v, if tf.value.is_empty() { p.faint } else { p.quiet }, font_row()))
+        }
+        return
+    }
+    let in_id = v.scope_id().child(key)
+    let empty_val = tf.value.is_empty()
+    let input_st = v.style(ui.Style {
+        bg: .Some(if is_rem { p.danger_soft } else { p.base }),
+        border: .Some(if is_rem { ui.Color.with_alpha(p.danger, 0.55) } else { p.border_strong }),
+        hover_border: .Some(p.border_strong),
+        pressed_border: .Some(p.accent),
+        border_w: 1.0,
+        radius: 6.0,
+        color: .Some(if is_rem && empty_val { p.danger } else if empty_val { p.quiet } else { p.title }),
+        caret_ink: .Some(p.title),
+        font: font_row(),
+        pad: ui.Insets.xy(9.0, 5.0),
+        focus_for: in_id,
+    })
+    v.text_field(key, placeholder, tf, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 30.0 }, style: input_st }, { move ch => Msg.FieldChanged { field, change: move ch } })
+}
+
+priv fn draw_paired_field(s: AppState, p: Palette, label: str, num_f: tagger.tag.FieldId, tot_f: tagger.tag.FieldId, disabled: bool, mut v: ui.View<Msg>) {
+    let dirty_n = agg_is_dirty(s.ws.aggregate_field(num_f))
+    let dirty_t = agg_is_dirty(s.ws.aggregate_field(tot_f))
+    v.col("pair_${label}", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+        v.row("lbl_r", ui.Box { w: .Fill, h: .Fixed { pt: 18.0 }, align: .Center, justify: .SpaceBetween }) { mut v =>
+            v.row("l", ui.Box { w: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                if dirty_n || dirty_t { v.rect("d", ui.Box { w: .Fixed { pt: 5.5 }, h: .Fixed { pt: 5.5 }, style: v.style(ui.Style { bg: .Some(p.accent), corners: .Circle }) }) }
+                v.text("t", label, text_st(mut v, p.quiet, font_label_med()))
+            }
+            if dirty_n { draw_revert_icon("rev_n", p, .RevertField { field: num_f }, mut v) }
+            else if dirty_t { draw_revert_icon("rev_t", p, .RevertField { field: tot_f }, mut v) }
+        }
+        v.row("in_pair", ui.Box { w: .Fill, gap: 4.0, align: .Center }) { mut v =>
+            v.col("n_wrap", ui.Box { w: .Fill }) { mut v => draw_single_input(s, p, num_f, "in_n", disabled, mut v) }
+            v.text("slash", "/", text_st(mut v, p.faint, font_caption()))
+            v.col("t_wrap", ui.Box { w: .Fill }) { mut v => draw_single_input(s, p, tot_f, "in_t", disabled, mut v) }
+        }
+    }
+}
+
+priv fn draw_multiline_field(s: AppState, p: Palette, field: tagger.tag.FieldId, disabled: bool, mut v: ui.View<Msg>) {
+    let agg = s.ws.aggregate_field(field)
+    let is_rem = agg is .StagedRemoval
+    let is_dirty = agg_is_dirty(agg)
+    let is_mixed = agg is .MixedPartial { .. } || agg is .MixedDifferent { .. }
+    let placeholder = field_placeholder(agg, field)
+    let lbl = tagger.tag.field_label(field)
+    let focused = s.focused_multiline == .Some(field)
+    let cur_text = s.multiline_drafts.lookup(field) ?? ""
+
+    v.col("ml_${lbl}", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+        draw_field_label_row(lbl, is_dirty, is_rem, is_mixed, false, disabled, field, p, mut v)
+        let box_st = v.style(ui.Style {
+            bg: .Some(if is_rem { p.danger_soft } else { p.base }),
+            border: .Some(if is_rem { ui.Color.with_alpha(p.danger, 0.55) } else if focused { p.accent } else { p.border_strong }),
+            border_w: if focused { 1.5 } else { 1.0 },
+            radius: 6.0,
+            pad: ui.Insets.xy(9.0, 7.0),
+            clip_children: true,
+            opacity: if disabled { 0.60 } else { 1.0 },
+        })
+        let shown = if !cur_text.is_empty() { if focused { "${cur_text}|" } else { cur_text.clone() } }
+            else if focused { "|" }
+            else { placeholder }
+        let txt_col = if cur_text.is_empty() && !focused { if is_rem { p.danger } else { p.quiet } }
+            else if disabled { p.quiet }
+            else { p.title }
+        v.col("ml_box", ui.Box { w: .Fill, h: .Fixed { pt: 76.0 }, style: box_st }) { mut v =>
+            v.scroll("ml_sc", ui.Box.fill()) { mut v =>
+                v.text_box("ml_txt", shown, .Fill, .Hug, text_st(mut v, txt_col, font_row()))
+            }
+        }
+        if !disabled {
+            v.on_input { move ev =>
+                match ev.kind {
+                    .Down { button: .Left, .. } => .Send(.MultilineFocus { field })
+                    .Text { text } => .Send(.MultilineInsert { field, text: text.clone() })
+                    .Key { key: .Enter, .. } => .Send(.MultilineInsert { field, text: "\n" })
+                    .Key { key: .Backspace, .. } => .Send(.MultilineBackspace { field })
+                    .Blur => .Send(.MultilineBlur { field })
+                    _ => .Pass
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_inspector_field(s: AppState, p: Palette, field: tagger.tag.FieldId, disabled: bool, mut v: ui.View<Msg>) {
+    let agg = s.ws.aggregate_field(field)
+    let is_rem = agg is .StagedRemoval
+    let is_dirty = agg_is_dirty(agg)
+    let is_mixed = agg is .MixedPartial { .. } || agg is .MixedDifferent { .. }
+    let lbl = tagger.tag.field_label(field)
+    let quiet_btn_st = v.style(ui.Style { color: .Some(p.quiet), hover_color: .Some(p.title), hover_bg: .Some(p.hover), radius: 4.0, font: font_caption(), pad: ui.Insets.xy(4.0, 1.0) })
+
+    v.col("fld_${lbl}", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+        draw_field_label_row(lbl, is_dirty, is_rem, is_mixed, s.ws.can_restore_individual(field), disabled, field, p, mut v)
+
+        let show_multi_artist = field == .Artist && s.ws.selected_ids.len() == 1u64
+        let artist_vals: Vec<str> = if show_multi_artist {
+            if s.ws.find_index(s.ws.selected_ids[0]) is .Some(idx) {
+                s.ws.tracks[idx].staged.effective_values(s.ws.tracks[idx].saved, .Artist)
+            } else { [] }
+        } else { [] }
+
+        v.row("in_row", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+            draw_single_input(s, p, field, "in", disabled, mut v)
+            if show_multi_artist && artist_vals.len() > 1u64 {
+                let pill_st = v.style(ui.Style { bg: .Some(p.sunken), hover_bg: .Some(p.hover), border: .Some(p.border_strong), border_w: 1.0, radius: 5.0, color: .Some(p.quiet), hover_color: .Some(p.title), font: font_caption_med(), pad: ui.Insets.xy(7.0, 5.0) })
+                v.button_styled("multi_art_btn", "+${artist_vals.len() - 1u64}", pill_st, .ToggleExpandArtists)
+            }
+        }
+
+        if show_multi_artist && s.expand_artists {
+            let list_st = v.style(ui.Style { bg: .Some(p.sunken), border: .Some(p.border), border_w: 1.0, radius: 6.0, pad: ui.Insets.all(8.0) })
+            v.col("multi_art_list", ui.Box { w: .Fill, gap: 6.0, style: list_st }) { mut v =>
+                for i in 0..artist_vals.len() {
+                    let av = artist_vals[i].clone()
+                    v.row_at("mv", i, ui.Box { w: .Fill, gap: 6.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+                        v.text("v", "${i + 1u64}. ${av}", text_st(mut v, p.text, font_label()))
+                        if !disabled { v.button_styled("rm", "×", quiet_btn_st, .RemoveArtistAt { index: i }) }
+                    }
+                }
+                if !disabled {
+                    v.row("add_art_row", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                        let add_id = v.scope_id().child("add_art_in")
+                        let add_st = v.style(ui.Style { bg: .Some(p.base), border: .Some(p.border_strong), border_w: 1.0, radius: 6.0, color: .Some(if s.add_artist_field.value.is_empty() { p.quiet } else { p.title }), caret_ink: .Some(p.title), font: font_label(), pad: ui.Insets.xy(8.0, 4.0), focus_for: add_id })
+                        v.text_field("add_art_in", "Add artist…", s.add_artist_field, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 26.0 }, style: add_st }, { move ch => Msg.AddArtistChanged { change: move ch } })
+                        btn_secondary(mut v, "add_art_btn", "Add", false, false, p, .AddArtistValue)
+                    }
+                }
+            }
+        }
+
+        let supports_ac = field == .Artist || field == .Album || field == .AlbumArtist || field == .Genre
+        if supports_ac && s.active_draft_field == .Some(field) && s.draft_dirty && !disabled {
+            let cur_val = match s.field_drafts.lookup(field) { .Some(tf) => tf.value, .None => "" }
+            let sugg = s.ws.suggest_values(field, cur_val)
+            if !sugg.is_empty() {
+                let ac_st = v.style(ui.Style { bg: .Some(p.overlay), border: .Some(p.border_strong), border_w: 1.0, radius: 6.0, pad: ui.Insets.all(4.0) })
+                let item_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(p.selected), color: .Some(p.text), hover_color: .Some(p.title), radius: 4.0, pad: ui.Insets.xy(8.0, 4.0), font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Left) })
+                v.col("ac_list", ui.Box { w: .Fill, gap: 2.0, style: ac_st }) { mut v =>
+                    for si in 0..sugg.len() {
+                        let sv = sugg[si].clone()
+                        v.button_box("ac_${si}", sv.clone(), .Fill, .Fixed { pt: 24.0 }, item_st, .ApplySuggestion { field, value: move sv })
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_segmented_tabs(active: InspectorTab, p: Palette, mut v: ui.View<Msg>) {
+    let track_st = v.style(ui.Style { bg: .Some(p.sunken), radius: 7.0, pad: ui.Insets.all(2.0) })
+    let labels: [str; 3] = ["Basic", "Extended", "Details"]
+    let active_idx: u64 = match active { .Basic => 0u64, .Extended => 1u64, .Details => 2u64 }
+    v.row("insp_tabs", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 2.0, align: .Center, style: track_st }) { mut v =>
+        for i in 0..3u64 {
+            let sel = i == active_idx
+            let id = v.scope_id().child("tab_${i}")
+            let tab_st = v.style(ui.Style {
+                bg: .Some(if sel { p.overlay } else { ui.Color.clear() }),
+                hover_bg: .Some(if sel { p.overlay } else { p.hover }),
+                border: if sel { .Some(p.border) } else { .None },
+                border_w: if sel { 1.0 } else { 0.0 },
+                color: .Some(if sel { p.title } else { p.quiet }),
+                hover_color: .Some(p.title),
+                font: ui.Font.aligned(11.5, ui.FACE_MEDIUM, .Center),
+                radius: 5.0,
+                focus_for: id,
+            })
+            v.button_box("tab_${i}", labels[i], .Fill, .Fill, tab_st, .SelectTab { idx: i })
+        }
+    }
+}
+
+priv fn draw_detail_row(key: str, label: str, val: str, quiet_st: ui.StyleId, val_st: ui.StyleId, clip_st: ui.StyleId, mut v: ui.View<Msg>) {
+    v.row(key, ui.Box { w: .Fill, gap: 8.0, justify: .SpaceBetween }) { mut v =>
+        v.text("k", label, quiet_st)
+        v.row("vc", ui.Box { w: .Fill, justify: .End, style: clip_st }) { mut v => v.text("v", val, val_st) }
+    }
+}
+
+priv fn draw_inspector_content(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let sel_n = s.ws.selected_ids.len()
+    if sel_n == 0u64 {
+        v.col("insp_empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.text("ie_t", "Select a track to edit", text_st(mut v, p.quiet, font_row()))
+        }
+        return
+    }
+
+    let elig = s.ws.selection_eligibility()
+    let single_opt: Option<u64> = if sel_n == 1u64 { s.ws.find_index(s.ws.selected_ids[0]) } else { .None }
+    let notice_st = v.style(ui.Style { bg: .Some(p.sunken), border: .Some(p.border), border_w: 1.0, radius: 8.0, pad: ui.Insets.all(11.0) })
+
+    if single_opt is .Some(sidx) && s.ws.tracks[sidx].is_cloud_only() {
+        let st = s.ws.tracks[sidx]
+        let sz_str = match st.status { .CloudOnly { size_bytes } => tagger.tag.format_bytes_human(size_bytes), _ => "" }
+        v.col("cloud_view", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+            v.col("cloud_box", ui.Box { w: .Fill, gap: 8.0, style: notice_st }) { mut v =>
+                v.row("c_hdr", ui.Box { w: .Fill, gap: 7.0, align: .Center }) { mut v =>
+                    v.system_symbol("ic", "icloud.and.arrow.down", 16.0, 14.0, ui.FACE_MEDIUM, ui.IconTint.Color { color: p.accent })
+                    v.text("ct", "Stored in the cloud", text_st(mut v, p.title, font_heading()))
+                }
+                v.text("cf", st.filename.clone(), text_st(mut v, p.text, font_label()))
+                v.text("cb", "Download this file to view and edit its tags. Selecting never starts a download.", text_st(mut v, p.quiet, font_caption()))
+                btn_primary(mut v, "dl_btn", "Download & Load · ${sz_str}", false, true, p, .DownloadCloudTrack { track_id: st.id })
+            }
+        }
+        return
+    }
+
+    let disabled = !elig.can_edit_all()
+    let title_st = text_st(mut v, p.title, font_label_med())
+    let quiet_st = text_st(mut v, p.quiet, font_caption())
+    let link_st = v.style(ui.Style { color: .Some(p.accent), hover_bg: .Some(p.accent_soft), radius: 4.0, font: font_caption_med(), pad: ui.Insets.xy(4.0, 2.0) })
+
+    v.col("insp_body", ui.Box { w: .Fill, gap: 13.0 }) { mut v =>
+        if elig.is_mixed_compat() {
+            v.col("mixed_notice", ui.Box { w: .Fill, gap: 6.0, style: notice_st }) { mut v =>
+                v.text("mt", "${elig.total} tracks selected · ${elig.editable} editable", title_st)
+                v.text("mb", "Some selected files are read-only or in the cloud.", quiet_st)
+                btn_primary(mut v, "narrow_btn", "Select ${elig.editable} editable tracks", false, true, p, .NarrowToEditable)
+            }
+        } else if elig.editable == 0u64 && single_opt.is_some() {
+            v.col("ro_notice", ui.Box { w: .Fill, gap: 4.0, style: notice_st }) { mut v =>
+                v.row("ro_h", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                    v.system_symbol("ic", "lock.fill", 11.0, 10.0, ui.FACE_MEDIUM, ui.IconTint.Color { color: p.quiet })
+                    v.text("rt", "Read-only format", title_st)
+                }
+                v.text("rb", "You can inspect this file, but writing this format isn't supported yet.", quiet_st)
+            }
+        } else if sel_n > 1u64 {
+            v.row("multi_hdr", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween }) { mut v =>
+                v.text("mh_l", "Editing ${sel_n} tracks", title_st)
+                v.text("mh_r", "Untouched fields kept", quiet_st)
+            }
+        }
+
+        let art_agg = s.ws.aggregate_art()
+        let art_box_st = v.style(ui.Style { bg: .Some(p.sunken), border: .Some(p.border_strong), hover_border: .Some(p.accent), border_w: 1.0, radius: 7.0, corners: .Rounded, clip_children: true })
+        v.row("art_header", ui.Box { w: .Fill, gap: 12.0, align: .Center }) { mut v =>
+            match art_agg {
+                .Mixed { sample, .. } => {
+                    let back_id: Option<ui.ImageId> = if sample.len() > 1u64 { s.thumb_cache.lookup(art_fingerprint(sample[1])) } else { .None }
+                    let front_id: Option<ui.ImageId> = if !sample.is_empty() { s.thumb_cache.lookup(art_fingerprint(sample[0])) } else { .None }
+                    v.stack("art_stack", ui.Box { w: .Fixed { pt: 78.0 }, h: .Fixed { pt: 78.0 } }) { mut v =>
+                        let back_st = v.style(ui.Style { bg: .Some(p.elevated), border: .Some(p.border_strong), border_w: 1.0, radius: 6.0, corners: .Rounded, clip_children: true, opacity: 0.72 })
+                        v.row("back_pos", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .Start }) { mut v =>
+                            draw_art_box_thumb("card_b", 56.0, back_id, "photo", 18.0, p.faint, back_st, mut v)
+                        }
+                        let front_st = v.style(ui.Style { bg: .Some(p.sunken), border: .Some(p.raised), border_w: 1.5, radius: 7.0, corners: .Rounded, clip_children: true, shadow_blur: 10.0, shadow_dy: 2.0, shadow_alpha: 0.30 })
+                        v.row("front_pos", ui.Box { w: .Fill, h: .Fill, justify: .Start, align: .End }) { mut v =>
+                            draw_art_box_thumb("card_f", 58.0, front_id, "music.note", 18.0, p.quiet, front_st, mut v)
+                        }
+                    }
+                }
+                _ => {
+                    v.row("art_thumb", ui.Box { w: .Fixed { pt: 78.0 }, h: .Fixed { pt: 78.0 }, align: .Center, justify: .Center, style: art_box_st }) { mut v =>
+                        if art_agg is .Shared { .. } {
+                            v.on_click(.OpenArtLightbox)
+                            if s.art_preview_id is .Some(img_id) { v.image("cover_img", ui.Size { w: 78.0, h: 78.0 }, img_id) }
+                            else { v.system_symbol("ag", "photo", 26.0, 20.0, ui.FACE_REGULAR, ui.IconTint.Color { color: p.quiet }) }
+                        } else {
+                            if !disabled { v.on_click(.ChooseArtRequested) }
+                            v.system_symbol("ag", if art_agg is .StagedRemoval { "trash" } else { "music.note" }, 24.0, 20.0, ui.FACE_REGULAR, ui.IconTint.Color { color: if art_agg is .StagedRemoval { p.danger } else { p.faint } })
+                        }
+                    }
+                }
+            }
+
+            v.col("art_meta", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                let (art_title, art_sub) = match art_agg {
+                    .Shared { pic, .. } => ("Front cover", pic_desc(pic))
+                    .Mixed { distinct, without_art, .. } => (if distinct > 1u64 { "${distinct} different covers" } else { "1 cover · ${without_art} missing" }, "Keep individual by default")
+                    .StagedRemoval => ("Front cover", "Will remove on Save")
+                    .None => ("No cover art", "Choose or paste an image")
+                }
+                v.row("art_t_row", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween }) { mut v =>
+                    v.text("at", art_title, title_st)
+                    if single_opt is .Some(sidx) {
+                        let total_pics = s.ws.tracks[sidx].saved.pictures.len()
+                        if total_pics > 1u64 { v.button_styled("imgs_disc", "${total_pics} images", link_st, .ToggleImagesList) }
+                    }
+                }
+                v.text("as", art_sub, if art_agg is .StagedRemoval { text_st(mut v, p.danger, font_caption()) } else { quiet_st })
+                v.row("art_btns", ui.Box { w: .Fill, gap: 5.0, align: .Center, pad: ui.Insets { top: 2.0 } }) { mut v =>
+                    btn_secondary(mut v, "art_choose", if sel_n > 1u64 { "Replace ${sel_n}…" } else { "Choose…" }, disabled, false, p, .ChooseArtRequested)
+                    btn_secondary(mut v, "art_paste", "Paste", disabled, false, p, .PasteArtRequested)
+                    if single_opt.is_some() && !(art_agg is .None) { btn_ghost(mut v, "art_exp", "Export", false, false, p, .ExportArtRequested) }
+                    if !(art_agg is .None) && !(art_agg is .StagedRemoval) { btn_ghost(mut v, "art_rm", "×", disabled, false, p, .RemoveArtRequested) }
+                }
+            }
+        }
+
+        if s.show_images_list {
+            if single_opt is .Some(sidx) {
+                let pics = s.ws.tracks[sidx].saved.pictures
+                let list_st = v.style(ui.Style { bg: .Some(p.sunken), border: .Some(p.border), border_w: 1.0, radius: 6.0, pad: ui.Insets.all(8.0) })
+                v.col("pic_roles", ui.Box { w: .Fill, gap: 4.0, style: list_st }) { mut v =>
+                    for i in 0..pics.len() {
+                        v.row_at("pr", i, ui.Box { w: .Fill, justify: .SpaceBetween }) { mut v =>
+                            v.text("r", tagger.tag.picture_role_label(pics[i].role), text_st(mut v, p.text, font_caption()))
+                            v.text("d", "${pics[i].width}×${pics[i].height} · ${tagger.tag.format_bytes_human(pics[i].data.len())}", quiet_st)
+                        }
+                    }
+                }
+            }
+        }
+
+        draw_segmented_tabs(s.tab, p, mut v)
+
+        match s.tab {
+            .Basic => {
+                v.col("basic_fields", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+                    draw_inspector_field(s, p, .Title, disabled, mut v)
+                    draw_inspector_field(s, p, .Artist, disabled, mut v)
+                    draw_inspector_field(s, p, .Album, disabled, mut v)
+                    draw_inspector_field(s, p, .AlbumArtist, disabled, mut v)
+                    v.row("pair_td_row", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+                        v.col("c_trk", ui.Box { w: .Fill }) { mut v => draw_paired_field(s, p, "Track", .Track, .TrackTotal, disabled, mut v) }
+                        v.col("c_disc", ui.Box { w: .Fill }) { mut v => draw_paired_field(s, p, "Disc", .Disc, .DiscTotal, disabled, mut v) }
+                    }
+                    v.row("pair_dg", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+                        v.col("c_date", ui.Box { w: .Fill }) { mut v => draw_inspector_field(s, p, .Date, disabled, mut v) }
+                        v.col("c_genre", ui.Box { w: .Fill }) { mut v => draw_inspector_field(s, p, .Genre, disabled, mut v) }
+                    }
+                }
+            }
+            .Extended => {
+                v.col("ext_fields", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+                    draw_inspector_field(s, p, .Composer, disabled, mut v)
+                    draw_inspector_field(s, p, .Grouping, disabled, mut v)
+                    v.row("pair_bk", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+                        v.col("c_bpm", ui.Box { w: .Fill }) { mut v => draw_inspector_field(s, p, .Bpm, disabled, mut v) }
+                        v.col("c_key", ui.Box { w: .Fill }) { mut v => draw_inspector_field(s, p, .Key, disabled, mut v) }
+                    }
+                    draw_multiline_field(s, p, .Comment, disabled, mut v)
+                    draw_multiline_field(s, p, .Lyrics, disabled, mut v)
+                }
+            }
+            .Details => {
+                let val_st = text_st(mut v, p.text, font_caption())
+                let clip_st = v.style(ui.Style { clip_children: true })
+                if single_opt is .Some(sidx) {
+                    let t = s.ws.tracks[sidx]
+                    v.col("det_single", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                        draw_detail_row("d_fn", "Filename", t.filename.clone(), quiet_st, val_st, clip_st, mut v)
+                        draw_detail_row("d_dir", "Folder", t.parent_dir.clone(), quiet_st, val_st, clip_st, mut v)
+                        draw_detail_row("d_tag", "Container", t.saved.tech.tag_version.clone(), quiet_st, val_st, clip_st, mut v)
+                        draw_detail_row("d_sz", "File Size", tagger.tag.format_bytes_human(t.saved.tech.file_size), quiet_st, val_st, clip_st, mut v)
+                        btn_secondary(mut v, "reveal_btn", reveal_label(), false, true, p, .RevealInFinder { path: t.path.clone() })
+                        hairline_h(mut v, "det_div", p)
+                        v.text("raw_h", "Container records (read-only)", quiet_st)
+                        let raw_st = v.style(ui.Style { bg: .Some(p.sunken), border: .Some(p.border), border_w: 1.0, radius: 6.0, pad: ui.Insets.all(8.0), clip_children: true })
+                        v.col("raw_list", ui.Box { w: .Fill, gap: 4.0, style: raw_st }) { mut v =>
+                            let lim = if t.saved.raw_records.len() < 24u64 { t.saved.raw_records.len() } else { 24u64 }
+                            for i in 0..lim {
+                                let r = t.saved.raw_records[i]
+                                v.text("rr_${i}", "${r.kind} · ${r.key}: ${r.preview}", quiet_st)
+                            }
+                        }
+                    }
+                } else {
+                    v.col("det_multi", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                        v.text("dm1", "Selection: ${elig.total} files", val_st)
+                        v.text("dm2", "Editable: ${elig.editable} · Read-only: ${elig.read_only} · Cloud: ${elig.cloud_only}", quiet_st)
+                    }
+                }
+            }
+        }
+
+        hairline_h(mut v, "tech_div", p)
+        let tech_txt = match single_opt {
+            .Some(sidx) => {
+                let ts = tagger.tag.format_tech_summary(s.ws.tracks[sidx].saved.tech)
+                if ts.is_empty() { tagger.tag.format_short_label(s.ws.tracks[sidx].format) } else { ts }
+            }
+            .None => "${sel_n} tracks selected"
+        }
+        v.text("tech_strip", tech_txt, quiet_st)
+    }
+}
+
+priv fn draw_anchored_popover(
+    key: str,
+    p: Palette,
+    inset: ui.Insets,
+    align_end: bool,
+    width: f32,
+    move on_close: Msg,
+    mut v: ui.View<Msg>,
+    body: |mut ui.View<Msg>| -> (),
+) {
+    v.stack(key, ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
+        emit_backdrop_scrim(move on_close, mut v)
+        v.col("pos", ui.Box { w: .Fill, h: .Fill, pad: inset }) { mut v =>
+            v.row("row", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                if align_end { v.space() }
+                let panel_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(p.overlay), frost: 0.72, border: .Some(p.border_strong), border_w: 1.0, radius: 10.0, corners: .Squircle, pad: ui.Insets.all(6.0), shadow_blur: 22.0, shadow_dy: 8.0, shadow_alpha: 0.38 })
+                v.col("panel", ui.Box { w: .Fixed { pt: width }, h: .Hug, gap: 2.0, style: panel_st }) { mut v => body(mut v) }
+                if !align_end { v.space() }
+            }
+        }
+    }
+}
+
+priv fn draw_menu_check_row(key: str, label: str, active: bool, trailing: str, p: Palette, move msg: Msg, mut v: ui.View<Msg>) {
+    let row_st = v.style(ui.Style {
+        bg: if active { .Some(p.accent_soft) } else { .Some(ui.Color.clear()) },
+        hover_bg: .Some(if active { ui.Color.with_alpha(p.accent, 0.22) } else { p.hover }),
+        radius: 6.0,
+        pad: ui.Insets.xy(8.0, 0.0),
+    })
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 27.0 }, gap: 8.0, align: .Center, justify: .SpaceBetween, style: row_st }) { mut v =>
+        v.on_click(move msg)
+        v.row("l", ui.Box { w: .Hug, gap: 7.0, align: .Center }) { mut v =>
+            if active { v.system_symbol("ck", "checkmark", 12.0, 11.0, ui.FACE_SEMIBOLD, ui.IconTint.Color { color: p.accent }) }
+            else { v.spacer("sp", .Fixed { pt: 12.0 }, .Fixed { pt: 1.0 }) }
+            v.text("t", label, text_st(mut v, if active { p.title } else { p.text }, if active { font_label_med() } else { font_label() }))
+        }
+        if !trailing.is_empty() { v.text("c", trailing, text_st(mut v, if active { p.accent } else { p.quiet }, font_caption())) }
+    }
+}
+
+priv fn draw_filter_popover_body(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    v.text("fp_h", "FILTER TRACKS", v.style(ui.Style { color: .Some(p.quiet), font: font_caption_med(), pad: ui.Insets.xy(8.0, 5.0) }))
+    let filters: [tagger.ops.HealthFilter; 5] = [.MissingArt, .MissingTags, .OversizedArt, .CloudOnly, .Modified]
+    for i in 0..5u64 {
+        let f = filters[i]
+        draw_menu_check_row("fi_${i}", tagger.ops.health_filter_label(f), s.ws.has_filter(f), "${s.ws.health.for_filter(f)}", p, .ToggleFilter { filter: f }, mut v)
+    }
+    hairline_h(mut v, "fp_div", p)
+    let clr_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(p.hover), radius: 6.0, pad: ui.Insets.xy(8.0, 0.0), opacity: if s.ws.active_filters.is_empty() { 0.40 } else { 1.0 } })
+    v.row("fp_clr", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, align: .Center, justify: .SpaceBetween, style: clr_st }) { mut v =>
+        if !s.ws.active_filters.is_empty() { v.on_click(.ClearFilters) }
+        v.text("l", "Clear filters", text_st(mut v, p.text, font_label()))
+        v.text("k", "Esc", text_st(mut v, p.quiet, font_caption()))
+    }
+}
+
+priv fn draw_actions_popover_body(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    v.text("ap_h", "ACTIONS", v.style(ui.Style { color: .Some(p.quiet), font: font_caption_med(), pad: ui.Insets.xy(8.0, 5.0) }))
+    let cmds = s.palette_commands()
+    let top_n = if cmds.len() < 3u64 { cmds.len() } else { 3u64 }
+    for i in 0..top_n {
+        let c = cmds[i]
+        let row_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: if c.enabled { .Some(p.hover) } else { .None }, radius: 6.0, pad: ui.Insets.xy(8.0, 0.0), opacity: if c.enabled { 1.0 } else { 0.42 } })
+        v.row_at("ac", i, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 8.0, align: .Center, justify: .SpaceBetween, style: row_st }) { mut v =>
+            if c.enabled { v.on_click(.ExecutePaletteCmd { id: c.id }) }
+            v.text("n", c.name, text_st(mut v, p.text, font_label()))
+            v.text("s", c.scope, text_st(mut v, p.quiet, font_caption()))
+        }
+    }
+    hairline_h(mut v, "ap_div1", p)
+    v.text("ap_cols", "TABLE COLUMNS", v.style(ui.Style { color: .Some(p.quiet), font: font_caption_med(), pad: ui.Insets.xy(8.0, 4.0) }))
+    draw_menu_check_row("col_g", "Genre", s.show_col_genre, "", p, .ToggleColumn { col: .Genre }, mut v)
+    draw_menu_check_row("col_b", "BPM", s.show_col_bpm, "", p, .ToggleColumn { col: .Bpm }, mut v)
+    draw_menu_check_row("col_k", "Key", s.show_col_key, "", p, .ToggleColumn { col: .Key }, mut v)
+    draw_menu_check_row("col_d", "Duration", s.show_col_dur, "", p, .ToggleColumn { col: .Duration }, mut v)
+    hairline_h(mut v, "ap_div2", p)
+    let pal_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(p.hover), radius: 6.0, pad: ui.Insets.xy(8.0, 0.0) })
+    v.row("ap_pal", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, justify: .SpaceBetween, style: pal_st }) { mut v =>
+        v.on_click(.OpenPalette)
+        v.text("l", "Command Palette…", text_st(mut v, p.text, font_label()))
+        v.text("k", "${mod_key_prefix()}K", text_st(mut v, p.quiet, font_caption()))
+    }
+    v.row("ap_theme", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, justify: .SpaceBetween, style: pal_st }) { mut v =>
+        v.on_click(.ToggleTheme)
+        v.text("l", if s.theme is .Dark { "Switch to Light Mode" } else { "Switch to Dark Mode" }, text_st(mut v, p.text, font_label()))
+        v.system_symbol("ic", if s.theme is .Dark { "sun.max" } else { "moon" }, 12.0, 11.0, ui.FACE_REGULAR, ui.IconTint.Color { color: p.quiet })
+    }
+}
+
+priv fn format_signed_bytes(delta: i64) -> str {
+    if delta == 0i64 { "0 B" }
+    else if delta > 0i64 { "+${tagger.tag.format_bytes_human(delta.to_u64())}" }
+    else { "−${tagger.tag.format_bytes_human((0i64 - delta).to_u64())}" }
+}
+
+priv fn draw_diff_drawer(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let drawer_w = if s.viewport_w > 460.0 { 420.0 } else if s.viewport_w > 120.0 { s.viewport_w - 24.0 } else { 320.0 }
+    let scrim = ui.Color.srgb(0u8, 0u8, 0u8, if s.theme is .Dark { 0.48 } else { 0.28 })
+    v.stack("diff_drawer", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(scrim) }) }) { mut v =>
+        emit_backdrop_scrim(.CloseOverlays, mut v)
+        v.row("anchor", ui.Box.fill()) { mut v =>
+            v.space()
+            let panel_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color { a: 1.0, ..p.overlay }), border: .Some(p.border_strong), border_w: 1.0, radii: .Some(ui.CornerRadii.new(10.0, 0.0, 0.0, 10.0)), shadow_blur: 24.0, shadow_alpha: 0.36 })
+            v.col("panel", ui.Box { w: .Fixed { pt: drawer_w }, h: .Fill, style: panel_st }) { mut v =>
+                v.describe_dialog()
+                v.row("dh_bar", ui.Box { w: .Fill, h: .Fixed { pt: 48.0 }, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+                    v.text("dh_t", "Pending Changes", text_st(mut v, p.title, font_heading()))
+                    draw_icon_btn("dh_x", "xmark", 26.0, 12.0, p.quiet, p, .CloseOverlays, mut v)
+                }
+                hairline_h(mut v, "dh_div", p)
+
+                let diffs = s.ws.compute_pending_diff()
+                let quiet_st = text_st(mut v, p.quiet, font_caption())
+                if diffs.is_empty() {
+                    v.col("dd_empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.text("dd_none", "No pending changes", quiet_st)
+                    }
+                    return
+                }
+                let tag_st = text_st(mut v, p.faint, font_caption())
+                let title_st = text_st(mut v, p.title, font_row_med())
+                let field_st = text_st(mut v, p.text, font_caption_med())
+                let after_st = text_st(mut v, p.title, font_label_med())
+                let rem_st = text_st(mut v, p.danger, font_label_med())
+                let thumb_st = v.style(ui.Style { bg: .Some(p.sunken), border: .Some(p.border), border_w: 1.0, radius: 4.0, clip_children: true })
+
+                v.scroll("dd_scroll", ui.Box { w: .Fill, h: .Fill, gap: 10.0, pad: ui.Insets.all(14.0) }) { mut v =>
+                    for i in 0..diffs.len() {
+                        let d = diffs[i]
+                        let card_st = v.style(ui.Style { bg: .Some(p.raised), border: .Some(p.border), border_w: 1.0, radius: 8.0, pad: ui.Insets.all(12.0) })
+                        v.col_at("dc", d.track_id, ui.Box { w: .Fill, gap: 9.0, style: card_st }) { mut v =>
+                            v.row("dh", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween }) { mut v =>
+                                v.text("fn", if d.is_hidden { "${d.filename} (filtered)" } else { d.filename.clone() }, title_st)
+                                btn_ghost(mut v, "rt", "Revert", false, false, p, .RevertTrack { track_id: d.track_id })
+                            }
+                            for j in 0..d.fields.len() {
+                                let fe = d.fields[j]
+                                v.col_at("df", j, ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+                                    v.row("df_h", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween }) { mut v =>
+                                        v.text("fl", fe.label.clone(), field_st)
+                                        draw_revert_icon("rf", p, .RevertTrackField { track_id: d.track_id, field: fe.field }, mut v)
+                                    }
+                                    v.row("fb_r", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                                        v.row("k", ui.Box { w: .Fixed { pt: 44.0 } }) { mut v => v.text("t", "Before", tag_st) }
+                                        v.text("v", fe.before, quiet_st)
+                                    }
+                                    v.row("fa_r", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                                        v.row("k", ui.Box { w: .Fixed { pt: 44.0 } }) { mut v => v.text("t", "After", tag_st) }
+                                        v.text("v", fe.after, if fe.is_removal { rem_st } else { after_st })
+                                    }
+                                }
+                            }
+                            if d.art is .Some(ae) {
+                                let (b_thumb, a_thumb): (Option<ui.ImageId>, Option<ui.ImageId>) = match s.ws.find_index(d.track_id) {
+                                    .Some(ti) => (
+                                        match s.ws.tracks[ti].saved.front_picture() { .Some(pic) => s.thumb_cache.lookup(art_fingerprint(pic)), .None => .None },
+                                        match s.ws.tracks[ti].staged.effective_front_art(s.ws.tracks[ti].saved) { .Some(pic) => s.thumb_cache.lookup(art_fingerprint(pic)), .None => .None },
+                                    )
+                                    .None => (.None, .None)
+                                }
+                                v.col("da", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                                    v.row("da_h", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween }) { mut v =>
+                                        v.text("dal", "Front Cover", field_st)
+                                        draw_revert_icon("ra", p, .RevertTrackArt { track_id: d.track_id }, mut v)
+                                    }
+                                    v.row("da_body", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                                        draw_art_box_thumb("tb", 30.0, b_thumb, "music.note", 12.0, p.faint, thumb_st, mut v)
+                                        v.system_symbol("arr", "arrow.right", 11.0, 10.0, ui.FACE_MEDIUM, ui.IconTint.Color { color: p.faint })
+                                        draw_art_box_thumb("ta", 30.0, a_thumb, if ae.is_removal { "trash" } else { "music.note" }, 12.0, if ae.is_removal { p.danger } else { p.faint }, thumb_st, mut v)
+                                        v.col("da_info", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                                            v.text("d1", "${ae.before_desc} → ${ae.after_desc}", if ae.is_removal { rem_st } else { after_st })
+                                            v.text("d2", "Delta: ${format_signed_bytes(ae.byte_delta)}", quiet_st)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                hairline_h(mut v, "df_div", p)
+                v.row("dd_foot", ui.Box { w: .Fill, h: .Fixed { pt: 52.0 }, gap: 8.0, justify: .SpaceBetween, align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+                    if s.confirm_revert_all {
+                        v.row("conf_rev", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                            btn_danger(mut v, "dd_rev_yes", "Confirm Revert All", p, .ConfirmRevertAll)
+                            btn_ghost(mut v, "dd_rev_no", "Cancel", false, false, p, .CancelRevertAll)
+                        }
+                    } else {
+                        btn_danger(mut v, "dd_rev_all", "Revert All", p, .RequestRevertAll)
+                    }
+                    btn_primary(mut v, "dd_save", "Save ${diffs.len()} File(s)", false, false, p, .SaveAll)
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_command_palette(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let pal_w = if s.viewport_w > 500.0 { 456.0 } else if s.viewport_w > 120.0 { s.viewport_w - 32.0 } else { 320.0 }
+    let scrim = ui.Color.srgb(0u8, 0u8, 0u8, if s.theme is .Dark { 0.46 } else { 0.26 })
+    v.stack("cmd_palette", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(scrim) }) }) { mut v =>
+        emit_backdrop_scrim(.CloseOverlays, mut v)
+        v.key(.Up, ui.Mods {}, .PaletteMove { delta: -1i64 })
+        v.key(.Down, ui.Mods {}, .PaletteMove { delta: 1i64 })
+        v.key(.Enter, ui.Mods {}, .PaletteExecuteSelected)
+        v.col("pos", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 16.0, top: 64.0, right: 16.0, bottom: 24.0 } }) { mut v =>
+            v.row("row", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
+                let panel_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(p.overlay), frost: 0.78, border: .Some(p.border_strong), border_w: 1.0, radius: 12.0, corners: .Rounded, clip_children: true, shadow_blur: 28.0, shadow_dy: 12.0, shadow_alpha: 0.44 })
+                v.col("panel", ui.Box { w: .Fixed { pt: pal_w }, h: .Hug, style: panel_st }) { mut v =>
+                    v.describe_dialog()
+                    v.row("pal_hdr", ui.Box { w: .Fill, h: .Fixed { pt: 46.0 }, gap: 10.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+                        v.system_symbol("s_ic", "magnifyingglass", 15.0, 14.0, ui.FACE_MEDIUM, ui.IconTint.Color { color: p.quiet })
+                        let pal_id = v.scope_id().child("pal_in")
+                        let in_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(if s.palette_field.value.is_empty() { p.quiet } else { p.title }), caret_ink: .Some(p.title), font: ui.Font.sized(14.0, ui.FACE_REGULAR), focus_for: pal_id })
+                        v.text_field("pal_in", "Type a command…", s.palette_field, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 28.0 }, style: in_st }, { move ch => Msg.PaletteChanged { change: move ch } })
+                        ui.kit.kbd(mut v, "k_esc", "Esc", p.theme)
+                    }
+                    hairline_h(mut v, "pal_div", p)
+                    let cmds = s.palette_commands()
+                    v.col("pal_list", ui.Box { w: .Fill, h: .Hug, gap: 2.0, pad: ui.Insets.all(6.0) }) { mut v =>
+                        if cmds.is_empty() {
+                            v.row("pal_none", ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, align: .Center, justify: .Center }) { mut v =>
+                                v.text("nt", "No matching commands", text_st(mut v, p.quiet, font_label()))
+                            }
+                        } else {
+                            let lim = if cmds.len() < 8u64 { cmds.len() } else { 8u64 }
+                            for i in 0..lim {
+                                let c = cmds[i]
+                                let row_st = v.style(ui.Style { bg: if i == s.palette_idx && c.enabled { .Some(p.selected) } else { .Some(ui.Color.clear()) }, hover_bg: if c.enabled { .Some(p.selected) } else { .None }, radius: 6.0, pad: ui.Insets.xy(10.0, 0.0), opacity: if c.enabled { 1.0 } else { 0.42 } })
+                                v.row_at("pc", i, ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween, style: row_st }) { mut v =>
+                                    if c.enabled { v.on_click(.ExecutePaletteCmd { id: c.id }) }
+                                    v.text("n", c.name, text_st(mut v, p.title, font_row_med()))
+                                    v.text("s", c.scope, text_st(mut v, p.quiet, font_caption()))
+                                }
+                            }
+                        }
+                    }
+                    hairline_h(mut v, "pal_fdiv", p)
+                    let faint_st = text_st(mut v, p.faint, font_caption())
+                    v.row("pal_foot", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 12.0, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(12.0, 0.0), style: v.style(ui.Style { bg: .Some(p.sunken) }) }) { mut v =>
+                        v.text("h1", "↑↓ Navigate   ↵ Run", faint_st)
+                        v.text("h2", "${cmds.len()} commands", faint_st)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_art_lightbox(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    v.stack("art_lightbox", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.68)) }) }) { mut v =>
+        emit_backdrop_scrim(.CloseArtLightbox, mut v)
+        v.col("center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            let card_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(p.overlay), border: .Some(p.border_strong), border_w: 1.0, radius: 12.0, pad: ui.Insets.all(16.0), shadow_blur: 28.0, shadow_dy: 10.0, shadow_alpha: 0.48 })
+            v.col("lb_card", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 12.0, style: card_st }) { mut v =>
+                let frame_st = v.style(ui.Style { bg: .Some(p.sunken), border: .Some(p.border_strong), border_w: 1.0, radius: 8.0, corners: .Rounded, clip_children: true })
+                draw_art_box_thumb("lb_frame", 260.0, s.art_preview_id, "photo", 48.0, p.quiet, frame_st, mut v)
+                let meta_s = match s.ws.aggregate_art() { .Shared { pic, .. } => pic_desc(pic), _ => "Front Cover" }
+                v.text("lb_meta", meta_s, text_st(mut v, p.quiet, font_caption()))
+                v.row("lb_btns", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    if s.ws.selected_ids.len() == 1u64 { btn_secondary(mut v, "lb_exp", "Export Original…", false, false, p, .ExportArtRequested) }
+                    btn_primary(mut v, "lb_close", "Done", false, false, p, .CloseArtLightbox)
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_toast_pill(toast: ToastNotice, p: Palette, mut v: ui.View<Msg>) {
+    let dot_col = match toast.tone { .Success => p.ok, .Warning => p.warn, .Error => p.danger, .Info => p.accent }
+    v.col("toast_layer", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 16.0, top: 16.0, right: 16.0, bottom: 38.0 }, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+        v.spacer("t_top", .Fixed { pt: 0.0 }, .Fill)
+        v.row("t_row", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
+            let pill_st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(p.overlay), frost: 0.72, border: .Some(p.border_strong), border_w: 1.0, radius: 8.0, pad: ui.Insets.xy(12.0, 7.0), shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.34 })
+            v.row("toast_pill", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center, style: pill_st }) { mut v =>
+                v.rect("tdot", ui.Box { w: .Fixed { pt: 6.5 }, h: .Fixed { pt: 6.5 }, style: v.style(ui.Style { bg: .Some(dot_col), corners: .Circle }) })
+                v.text("ttxt", toast.text, text_st(mut v, p.title, font_label_med()))
+                draw_icon_btn("tx", "xmark", 16.0, 9.0, p.quiet, p, .DismissToast { id: toast.id }, mut v)
+            }
+        }
+    }
+}
+
+priv fn draw_preview_body(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let .Some(pr) = s.active_preview else { return }
+    let text_s = text_st(mut v, p.text, font_label())
+    v.col("prv_col", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+        v.text("prv_sub", "${pr.rows.len()} change(s) will be staged · ${pr.skipped_count} skipped", text_st(mut v, p.quiet, font_caption()))
+        v.col("prv_list", ui.Box { w: .Fill, gap: 4.0, style: v.style(ui.Style { bg: .Some(p.sunken), border: .Some(p.border), border_w: 1.0, radius: 6.0, pad: ui.Insets.all(8.0) }) }) { mut v =>
+            let lim = if pr.rows.len() < 12u64 { pr.rows.len() } else { 12u64 }
+            for i in 0..lim {
+                let r = pr.rows[i]
+                v.text("pr_${i}", "${r.filename} · ${tagger.tag.field_label(r.field)}: ${r.before} → ${r.after}", text_s)
+            }
+        }
+        v.row("prv_foot", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
+            btn_secondary(mut v, "prv_c", "Cancel", false, false, p, .CancelTransformPreview)
+            btn_primary(mut v, "prv_a", "Stage ${pr.rows.len()} Change(s)", false, false, p, .ApplyTransformPreview)
+        }
+    }
+}
+
+priv fn draw_art_warn_body(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let .Some(c) = s.pending_art_confirm else { return }
+    v.col("aw_col", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+        v.text("aw_txt", c.warning_text.clone(), text_st(mut v, p.text, font_label()))
+        v.row("aw_btns", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
+            btn_secondary(mut v, "aw_c", "Cancel", false, false, p, .CancelLargeArt)
+            btn_primary(mut v, "aw_ok", "Apply to ${c.target_ids.len()} Tracks", false, false, p, .ConfirmLargeArt)
+        }
+    }
+}
+
+priv fn draw_failures_body(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let text_s = text_st(mut v, p.text, font_label())
+    v.col("fl_col", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+        for i in 0..s.conflict_ids.len() {
+            let cid = s.conflict_ids[i]
+            let fname = match s.ws.find_index(cid) { .Some(idx) => s.ws.tracks[idx].filename.clone(), .None => "Track #${cid}" }
+            v.row_at("cf", cid, ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.text("t", "Modified on disk: ${fname}", text_s)
+                btn_secondary(mut v, "rl", "Reload from Disk", false, false, p, .ReloadConflictTrack { track_id: cid })
+            }
+        }
+        for i in 0..s.save_failures.len() {
+            let f = s.save_failures[i]
+            v.text("sf_${i}", "${f.1}: ${f.2}", text_st(mut v, p.danger, font_caption()))
+        }
+        v.row("fl_foot", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
+            btn_primary(mut v, "fl_retry", "Retry Save", false, false, p, .SaveAll)
+            btn_secondary(mut v, "fl_ok", "Close", false, false, p, .CloseOverlays)
+        }
+    }
+}
+
+priv fn draw_close_guard_body(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let mod_n = s.ws.modified_track_count()
+    v.col("cl_col", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+        v.text("cl_txt", "You have unsaved edits across ${mod_n} file(s).", text_st(mut v, p.text, font_label()))
+        v.row("cl_btns", ui.Box { w: .Fill, gap: 8.0, justify: .End }) { mut v =>
+            btn_danger(mut v, "cl_dis", "Discard", p, .ConfirmCloseDiscard)
+            btn_secondary(mut v, "cl_can", "Cancel", false, false, p, .CancelClose)
+            btn_primary(mut v, "cl_sav", "Save All", false, false, p, .ConfirmCloseSave)
+        }
+    }
+}
+
+priv fn draw_overlays(s: AppState, p: Palette, mut v: ui.View<Msg>) {
+    let lead_pad: f32 = if is_macos() { 82.0 } else { 12.0 }
+    let pop_top: f32 = if is_macos() { 56.0 } else { 52.0 }
+    let mod_n = s.ws.modified_track_count()
+
+    if s.filter_open {
+        let mod_w: f32 = if mod_n > 0u64 { 104.0 } else { 0.0 }
+        let avail = s.viewport_w - (268.0 + lead_pad) - mod_w
+        let search_w = if avail > 440.0 { 440.0 } else if avail < 180.0 { 180.0 } else { avail }
+        let raw_left = lead_pad + 72.0 + 8.0 + search_w - 248.0
+        let pop_left = if raw_left < 12.0 { 12.0 } else { raw_left }
+        draw_anchored_popover("filter_pop", p, ui.Insets { left: pop_left, top: pop_top, right: 12.0, bottom: 12.0 }, false, 248.0, .ToggleFilterPopover, mut v) { mut v =>
+            draw_filter_popover_body(s, p, mut v)
+        }
+    }
+    if s.actions_open {
+        let right_off: f32 = if mod_n > 0u64 { 200.0 } else { 98.0 }
+        draw_anchored_popover("actions_pop", p, ui.Insets { left: 12.0, top: pop_top, right: right_off, bottom: 12.0 }, true, 258.0, .ToggleActionsPopover, mut v) { mut v =>
+            draw_actions_popover_body(s, p, mut v)
+        }
+    }
+    if s.diff_open { draw_diff_drawer(s, p, mut v) }
+    if s.palette_open { draw_command_palette(s, p, mut v) }
+    if s.art_lightbox_open { draw_art_lightbox(s, p, mut v) }
+
+    ui.kit.dialog(mut v, "preview_dlg", s.active_preview.is_some(), match s.active_preview { .Some(pr) => pr.label.clone(), .None => "Preview" }, p.theme, .CancelTransformPreview) { mut v =>
+        draw_preview_body(s, p, mut v)
+    }
+    ui.kit.dialog(mut v, "art_warn_dlg", s.pending_art_confirm.is_some(), "Large Cover Artwork", p.theme, .CancelLargeArt) { mut v =>
+        draw_art_warn_body(s, p, mut v)
+    }
+    ui.kit.dialog(mut v, "fail_dlg", s.failures_open, "Save Issues & Conflicts", p.theme, .CloseOverlays) { mut v =>
+        draw_failures_body(s, p, mut v)
+    }
+    ui.kit.dialog(mut v, "close_dlg", s.close_prompt_open, "Unsaved Changes", p.theme, .CancelClose) { mut v =>
+        draw_close_guard_body(s, p, mut v)
+    }
+    if s.is_compact() && !s.inspector_collapsed && !s.ws.selected_ids.is_empty() && !s.diff_open {
+        ui.kit.drawer(mut v, "compact_insp", true, "Inspector", p.theme, ui.kit.DrawerSpec { edge: .Right, size: 348.0 }, .ToggleInspector) { mut v =>
+            draw_inspector_content(s, p, mut v)
+        }
+    }
+    if s.toast is .Some(t) { draw_toast_pill(t, p, mut v) }
+}
+
+pub fn draw(s: AppState, mut v: ui.View<Msg>) {
+    let p = palette_of(s.theme)
+    v.stack("window_root", ui.Box.fill()) { mut v =>
+        v.col("app_root", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(p.base) }) }) { mut v =>
+            v.key(.Char { ch: 'o' }, ui.Mods { cmd: true }, .OpenRequested)
+            v.key(.Char { ch: 's' }, ui.Mods { cmd: true }, .SaveAll)
+            v.key(.Char { ch: 'k' }, ui.Mods { cmd: true }, .OpenPalette)
+            v.key(.Char { ch: 'f' }, ui.Mods { cmd: true }, .FocusSearch)
+            v.key(.Char { ch: 'f' }, ui.Mods { cmd: true, shift: true }, .ToggleFilterPopover)
+            v.key(.Char { ch: 'i' }, ui.Mods { cmd: true, opt: true }, .ToggleInspector)
+            v.key(.Escape, ui.Mods {}, .CloseOverlays)
+
+            if s.active_draft_field.is_none() && !s.palette_open {
+                v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, .Undo)
+                v.key(.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, .Redo)
+                v.key(.Char { ch: 'a' }, ui.Mods { cmd: true }, .SelectAllVisible)
+                v.key(.Up, ui.Mods {}, .MoveFocus { delta: -1i64, extend: false })
+                v.key(.Down, ui.Mods {}, .MoveFocus { delta: 1i64, extend: false })
+                v.key(.Up, ui.Mods { shift: true }, .MoveFocus { delta: -1i64, extend: true })
+                v.key(.Down, ui.Mods { shift: true }, .MoveFocus { delta: 1i64, extend: true })
+            }
+
+            if s.ws.tracks.is_empty() {
+                draw_empty_state(p, mut v)
+            } else {
+                draw_toolbar(s, p, mut v)
+                hairline_h(mut v, "tb_div", p)
+                v.row("workspace", ui.Box.fill()) { mut v =>
+                    draw_track_table(s, p, mut v)
+                    if !s.is_compact() && !s.inspector_collapsed {
+                        let rule_st = v.style(ui.Style { bg: .Some(p.divider), hover_bg: .Some(p.accent), corners: .Sharp })
+                        v.row("splitter", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fill, justify: .Center, style: v.style(ui.Style { bg: .Some(p.base) }) }) { mut v =>
+                            v.on_drag({ ev => .Some(Msg.SplitterDrag { ev }) })
+                            v.rect("rule", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: rule_st })
+                        }
+                        v.scroll("inspector", ui.Box { w: .Fixed { pt: s.inspector_w }, h: .Fill, style: v.style(ui.Style { bg: .Some(p.raised), pad: ui.Insets.all(14.0) }) }) { mut v =>
+                            draw_inspector_content(s, p, mut v)
+                        }
+                    }
+                }
+            }
+
+            hairline_h(mut v, "sb_div", p)
+            let quiet_st = text_st(mut v, p.quiet, font_caption())
+            v.row("statusbar", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, justify: .SpaceBetween, style: v.style(ui.Style { bg: .Some(p.raised), pad: ui.Insets.xy(12.0, 0.0) }) }) { mut v =>
+                v.row("sb_l", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    let total = s.ws.tracks.len()
+                    let vis = s.ws.visible_ids.len()
+                    let sel = s.ws.selected_ids.len()
+                    let count_s = if total == 0u64 { "No files open" }
+                        else if vis < total { "${vis} of ${total} tracks · ${sel} selected" }
+                        else { "${total} tracks · ${sel} selected" }
+                    v.text("sb_cnt", count_s, quiet_st)
+                    if s.ws.last_deselected_hidden > 0u64 {
+                        v.text("sb_hid", "· ${s.ws.last_deselected_hidden} hidden deselected", text_st(mut v, p.accent, font_caption()))
+                    }
+                    let issue_n = s.save_failures.len() + s.conflict_ids.len()
+                    if issue_n > 0u64 { btn_danger(mut v, "sb_iss", "${issue_n} save issue(s)", p, .OpenFailuresDialog) }
+                }
+                v.row("sb_r", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                    if !s.ws.tracks.is_empty() {
+                        if s.is_compact() && !s.ws.selected_ids.is_empty() { btn_ghost(mut v, "sb_insp", "Inspector", false, false, p, .ToggleInspector) }
+                        btn_ghost(mut v, "sb_undo", "Undo", s.ws.undo_stack.is_empty(), false, p, .Undo)
+                        btn_ghost(mut v, "sb_redo", "Redo", s.ws.redo_stack.is_empty(), false, p, .Redo)
+                    }
+                }
+            }
+        }
+        draw_overlays(s, p, mut v)
+    }
+}

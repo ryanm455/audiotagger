@@ -1,0 +1,330 @@
+namespace tagger.app
+
+priv fn make_test_flac_bytes(title: str, artist: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes([0x66u8, 0x4Cu8, 0x61u8, 0x43u8])
+    let si = std.bytes.Bytes.zeroed(34u64)
+    si.set(10u64, 0x0Au8)
+    si.set(11u64, 0xC4u8)
+    si.set(12u64, 0x43u8)
+    si.set(13u64, 0x70u8)
+    si.put_u32_be(14u64, 441000u32)
+    out.push_byte(0u8)
+    out.push_u24_be(34u32)
+    out.push_bytes(si.view_of())
+
+    // VORBIS_COMMENT block (last block = 0x84)
+    let vc = std.bytes.Bytes.new()
+    let vend = std.bytes.of_str("tagger-test")
+    vc.push_u32_le(vend.len().to_u32())
+    vc.push_bytes(vend.view_of())
+    vc.push_u32_le(2u32)
+    let t_line = std.bytes.of_str("TITLE=${title}")
+    vc.push_u32_le(t_line.len().to_u32())
+    vc.push_bytes(t_line.view_of())
+    let a_line = std.bytes.of_str("ARTIST=${artist}")
+    vc.push_u32_le(a_line.len().to_u32())
+    vc.push_bytes(a_line.view_of())
+
+    out.push_byte(0x84u8)
+    out.push_u24_be(vc.len().to_u32())
+    out.push_bytes(vc.view_of())
+    out.push_bytes([0xFFu8, 0xF8, 0x69, 0x0C, 0x11, 0x22, 0x33, 0x44])
+    out.into_vec()
+}
+
+test "app: headless UI renders Empty, Desktop Dark/Light, Compact Drawer, Filter Popover, Diff Drawer, and Palette" {
+    provide { std.sys.MemFs, tagger.tag.CloudStatFsFallback, ui.desktop.Host.Memory } {
+        let s = AppState.new()
+        let scene = ui.Scene.open<Msg>(512u64, 1180.0, 760.0)
+        let shell = ui.FakeShell {}
+        let text = ui.OutlineText {}
+
+        // 1. Empty state (Dark)
+        let _ = scene.step_outline_with(s, mut shell, text, draw)
+        assert shell.presented >= 1u64
+
+        // 2. Open two FLAC tracks via MemFs
+        std.sys.Fs.make_dir_all("/album")?
+        std.sys.Fs.write("/album/01.flac", make_test_flac_bytes("Night Train", "A. Reed"))?
+        std.sys.Fs.write("/album/02.flac", make_test_flac_bytes("Station Road", "A. Reed"))?
+
+        let cmds = ui.Cmds.new<Msg>()
+        reduce(mut s, .OpenPaths { paths: ["/album"] }, mut cmds)
+        assert s.ws.tracks.len() == 2u64
+        assert s.ws.selected_ids.len() == 1u64
+
+        // 3. Desktop Dark split-pane frame
+        let _ = scene.step_outline_with(s, mut shell, text, draw)
+
+        // 4. Desktop Light + Filter Popover
+        reduce(mut s, .ToggleTheme, mut cmds)
+        reduce(mut s, .ToggleFilterPopover, mut cmds)
+        let _ = scene.step_outline_with(s, mut shell, text, draw)
+        reduce(mut s, .ToggleFilterPopover, mut cmds)
+
+        // 5. Multi-select + Pending Diff Drawer + Command Palette
+        reduce(mut s, .SelectAllVisible, mut cmds)
+        assert s.ws.selected_ids.len() == 2u64
+        reduce(mut s, .ExecutePaletteCmd { id: .AutoNumber }, mut cmds)
+        assert s.active_preview.is_some()
+        let _ = scene.step_outline_with(s, mut shell, text, draw)
+        reduce(mut s, .ApplyTransformPreview, mut cmds)
+        assert s.ws.modified_track_count() == 2u64
+
+        reduce(mut s, .OpenDiffDrawer, mut cmds)
+        let _ = scene.step_outline_with(s, mut shell, text, draw)
+        reduce(mut s, .CloseOverlays, mut cmds)
+
+        reduce(mut s, .OpenPalette, mut cmds)
+        let _ = scene.step_outline_with(s, mut shell, text, draw)
+        reduce(mut s, .CloseOverlays, mut cmds)
+
+        // 6. Compact viewport (< 900pt) renders inspector drawer
+        reduce(mut s, .ViewportChanged { w: 720.0, h: 520.0 }, mut cmds)
+        assert s.is_compact()
+        let _ = scene.step_outline_with(s, mut shell, text, draw)
+    }
+}
+
+test "app: Cmd+S commits focused draft first, CloseRequested guards unsaved work, and Undo survives Save" {
+    provide { std.sys.Host, std.os.Libc, tagger.tag.CloudStatLive, ui.desktop.Host.Memory } {
+        let tmp = std.r#test.TempDir.with_prefix("tagger_app_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let p = std.path.join(tmp.path(), "01_Night_Train.flac")
+        std.sys.Fs.write(p, make_test_flac_bytes("Night Train", "A. Reed"))?
+
+        let s = AppState.new()
+        let cmds = ui.Cmds.new<Msg>()
+        reduce(mut s, .OpenPaths { paths: [p.clone()] }, mut cmds)
+        assert s.ws.tracks.len() == 1u64
+
+        // Simulate typing into Title draft WITHOUT blurring first
+        let tf = ui.TextField {}
+        tf.set("Night Train (Live)")
+        s.field_drafts.insert(.Title, move tf)
+        s.active_draft_field = .Some(.Title)
+        s.draft_frozen_targets = s.ws.selected_ids.clone()
+        s.draft_dirty = true
+
+        // Request close while draft is dirty -> commits draft & opens Close Guard (does NOT quit!)
+        reduce(mut s, .CloseRequested, mut cmds)
+        assert s.close_prompt_open
+        assert !s.should_quit
+        assert s.ws.modified_track_count() == 1u64
+        reduce(mut s, .CancelClose, mut cmds)
+
+        // SaveAll writes atomically to disk and clears modified count
+        reduce(mut s, .SaveAll, mut cmds)
+        assert s.ws.modified_track_count() == 0u64
+        assert s.ws.tracks[0].saved.first(.Title) == "Night Train (Live)"
+
+        // Re-read from disk independently to verify persistence & filename preservation
+        let disk_track = tagger.tag.load_track(99u64, p, false)
+        assert disk_track.saved.first(.Title) == "Night Train (Live)"
+        assert disk_track.saved.first(.Artist) == "A. Reed"
+
+        // Post-save Undo stages inverse change relative to new saved baseline!
+        reduce(mut s, .Undo, mut cmds)
+        assert s.ws.modified_track_count() == 1u64
+        assert s.ws.tracks[0].staged.effective_first(s.ws.tracks[0].saved, .Title) == "Night Train"
+        assert s.ws.tracks[0].saved.first(.Title) == "Night Train (Live)"
+    }
+}
+
+test "app: layout_lint finds zero overlaps or layout errors in Empty and Desktop frames" {
+    provide { std.sys.MemFs, tagger.tag.CloudStatFsFallback, ui.desktop.Host.Memory } {
+        let s = AppState.new()
+        let scene = ui.Scene.open<Msg>(4096u64, 1180.0, 760.0)
+        let shell = ui.FakeShell {}
+        let text = ui.OutlineText {}
+
+        let _ = scene.step_outline_with(s, mut shell, text, draw)
+        let f_empty = ui.lint_layout(scene, ui.LayoutLintConfig { theme: .Dark })
+        assert f_empty.is_empty()
+
+        std.sys.Fs.make_dir_all("/album")?
+        std.sys.Fs.write("/album/01.flac", make_test_flac_bytes("Night Train", "A. Reed"))?
+        std.sys.Fs.write("/album/02.flac", make_test_flac_bytes("Station Road", "A. Reed"))?
+        let cmds = ui.Cmds.new<Msg>()
+        reduce(mut s, .OpenPaths { paths: ["/album"] }, mut cmds)
+
+        scene.invalidate()
+        let _ = scene.step_outline_with(s, mut shell, text, draw)
+        let f_desk = ui.lint_layout(scene, ui.LayoutLintConfig { theme: .Dark })
+        assert f_desk.is_empty()
+    }
+}
+
+priv fn make_sample_cover_png(seed: u64) -> Vec<u8> {
+    let px: Vec<u8> = []
+    for y in 0..64u64 {
+        for x in 0..64u64 {
+            let r = if seed == 0u64 { (30u64 + x * 3u64).to_u8() } else { (190u64 - y * 2u64).to_u8() }
+            let g = if seed == 0u64 { (60u64 + y * 2u64).to_u8() } else { (75u64 + x * 2u64).to_u8() }
+            let b = if seed == 0u64 { (180u64 + ((x + y) / 2u64)).to_u8() } else { (40u64 + y * 2u64).to_u8() }
+            px.push(r)
+            px.push(g)
+            px.push(b)
+            px.push(255u8)
+        }
+    }
+    let img = image.Image { w: 64u32, h: 64u32, pixels: move px }
+    match try image.png_encode(img) {
+        .Ok(b) => b
+        .Err(_) => []
+    }
+}
+
+test "app: render_metal_shot captures real Metal PNGs" {
+    provide { std.sys.MemFs, std.sys.SystemEnv, tagger.tag.CloudStatFsFallback, ui.WindowHost, ui.desktop.Host.Memory } {
+        let win = ui.Window.open(1180.0, 760.0, "Audio Tagger", .Dark, ui.SurfaceMode.Headless)
+        defer win.close()
+        assert win.is_open()
+        let dir_opt = std.sys.Env.var("TAGGER_SHOT_DIR")
+        let .Some(dir) = dir_opt else { return }
+
+        let s = AppState.new()
+        let scene = ui.Scene.open<Msg>(4096u64, 1180.0, 760.0)
+
+        let k1 = scene.step_host_with(s, mut win, draw)
+        let _ = win.present_offscreen(mut scene, k1, false)
+        assert win.screenshot("${dir}/v2_empty.png")
+
+        std.sys.Fs.make_dir_all("/album")?
+        std.sys.Fs.write("/album/01_night_train.flac", make_test_flac_bytes("Night Train (Extended Mix)", "A. Reed"))?
+        std.sys.Fs.write("/album/02_station_road.flac", make_test_flac_bytes("Station Road", "A. Reed"))?
+        std.sys.Fs.write("/album/03_midnight_demo.flac", make_test_flac_bytes("", "B. Vance"))?
+        std.sys.Fs.write("/album/04_amber_light.flac", make_test_flac_bytes("Amber Light in the Rain Over Downtown Station Boulevard", "The Night Owls & Friends"))?
+        let cmds = ui.Cmds.new<Msg>()
+        reduce(mut s, .OpenPaths { paths: ["/album"] }, mut cmds)
+
+        let png0 = make_sample_cover_png(0u64)
+        let png1 = make_sample_cover_png(1u64)
+        let t0 = s.ws.tracks[0].id
+        let t1 = s.ws.tracks[1].id
+        let _ = s.ws.stage_front_art([t0], "image/png", move png0, 1400u32, 1400u32)
+        let _ = s.ws.stage_front_art([t1], "image/png", move png1, 1200u32, 1200u32)
+        let _ = s.ws.stage_field_values([t0], .Album, ["Live at Basin Street"], "Edit Album")
+        let _ = s.ws.stage_field_values([t0], .Track, ["1"], "Edit Track")
+        let _ = s.ws.stage_field_values([t0], .TrackTotal, ["4"], "Edit Track Total")
+        let _ = s.ws.stage_field_values([t0], .Disc, ["1"], "Edit Disc")
+        let _ = s.ws.stage_field_values([t0], .DiscTotal, ["1"], "Edit Disc Total")
+        let _ = s.ws.stage_field_values([t0], .Date, ["2024-09-14"], "Edit Date")
+        let _ = s.ws.stage_field_values([t0], .Genre, ["Jazz"], "Edit Genre")
+        s.sync_inspector_fields()
+        sync_cover_art_texture(mut s, mut win)
+
+        scene.invalidate()
+        let k2 = scene.step_host_with(s, mut win, draw)
+        let _ = win.present_offscreen(mut scene, k2, false)
+        assert win.screenshot("${dir}/v2_desktop_dark.png")
+
+        // Filter Popover
+        reduce(mut s, .ToggleFilterPopover, mut cmds)
+        scene.invalidate()
+        let k3 = scene.step_host_with(s, mut win, draw)
+        let _ = win.present_offscreen(mut scene, k3, false)
+        assert win.screenshot("${dir}/v2_popover.png")
+        reduce(mut s, .ToggleFilterPopover, mut cmds)
+
+        // Spotlight-style Command Palette (⌘K)
+        reduce(mut s, .OpenPalette, mut cmds)
+        scene.invalidate()
+        let k4 = scene.step_host_with(s, mut win, draw)
+        let _ = win.present_offscreen(mut scene, k4, false)
+        assert win.screenshot("${dir}/v2_palette.png")
+        reduce(mut s, .CloseOverlays, mut cmds)
+
+        // Pending Changes Diff Drawer
+        reduce(mut s, .OpenDiffDrawer, mut cmds)
+        scene.invalidate()
+        let k5 = scene.step_host_with(s, mut win, draw)
+        let _ = win.present_offscreen(mut scene, k5, false)
+        assert win.screenshot("${dir}/v2_diff.png")
+        reduce(mut s, .CloseOverlays, mut cmds)
+
+        // Multi-Select (3 tracks -> stacked cover cards + mixed field placeholders!)
+        reduce(mut s, .SelectRow { track_id: s.ws.tracks[2].id, cmd: false, shift: true, double_click: false }, mut cmds)
+        sync_cover_art_texture(mut s, mut win)
+        scene.invalidate()
+        let k6 = scene.step_host_with(s, mut win, draw)
+        let _ = win.present_offscreen(mut scene, k6, false)
+        assert win.screenshot("${dir}/v2_multi.png")
+
+        // Light mode Desktop (back to single track)
+        reduce(mut s, .SelectRow { track_id: t0, cmd: false, shift: false, double_click: false }, mut cmds)
+        reduce(mut s, .ToggleTheme, mut cmds)
+        let _ = win.set_theme(.Light)
+        sync_cover_art_texture(mut s, mut win)
+        scene.invalidate()
+        let k7 = scene.step_host_with(s, mut win, draw)
+        let _ = win.present_offscreen(mut scene, k7, false)
+        assert win.screenshot("${dir}/v2_desktop_light.png")
+    }
+}
+
+test "app: 2,500-track virtualized list declares only visible slice, scrolls smoothly, and passes layout lint" {
+    provide { std.sys.MemFs, tagger.tag.CloudStatFsFallback, ui.desktop.Host.Memory } {
+        let s = AppState.new()
+        let n: u64 = 2500u64
+        for i in 0..n {
+            let saved = tagger.tag.MetadataProjection {}
+            saved.fields.insert(.Title, ["Track ${i + 1u64}"])
+            saved.fields.insert(.Artist, ["Artist ${i % 8u64}"])
+            saved.fields.insert(.Album, ["Collection ${i % 12u64}"])
+            saved.fields.insert(.Track, ["${i + 1u64}"])
+            let trk = tagger.tag.Track {
+                id: 0u64,
+                path: "/lib/t_${i}.flac",
+                filename: "t_${i}.flac",
+                parent_dir: "/lib",
+                format: .Flac,
+                cap: .ReadWrite,
+                status: .Ready,
+                saved: move saved,
+            }
+            let _ = s.ws.add_track(move trk)
+        }
+        s.ws.recompute_projection()
+        s.ws.select_single(s.ws.visible_ids[0])
+        s.refresh_after_ws()
+        assert s.ws.visible_ids.len() == n
+        assert s.vlist.len() == n
+
+        // Lean capacity (2048) easily handles 2,500 tracks because v.list realizes only visible rows!
+        let scene = ui.Scene.open<Msg>(2048u64, 1180.0, 760.0)
+        let shell = ui.FakeShell {}
+        let text = ui.OutlineText {}
+
+        let _ = scene.step_outline_with(s, mut shell, text, draw)
+        let at0 = s.vlist.shown()
+        assert at0.count == n
+        assert at0.first == 0u64
+        assert at0.end < 40u64
+        let f0 = ui.lint_layout(scene, ui.LayoutLintConfig { theme: .Dark })
+        assert f0.is_empty()
+
+        // Fractional sub-row trackpad wheel scroll (+15.5 pt moves anchor.within without jumping rows!)
+        let cmds = ui.Cmds.new<Msg>()
+        reduce(mut s, .ScrollTable { dy: 15.5 }, mut cmds)
+        let at_frac = s.vlist.shown()
+        assert at_frac.anchor == 0u64
+        assert at_frac.top < -15.0 && at_frac.top > -16.0
+
+        // Scroll deep to ~track #2,000 and verify smooth virtualization + layout lint
+        reduce(mut s, .ScrollTable { dy: 76_000.0 }, mut cmds)
+        let at_deep = s.vlist.shown()
+        assert at_deep.first > 1900u64
+        assert at_deep.end - at_deep.first < 40u64
+        scene.invalidate()
+        let _ = scene.step_outline_with(s, mut shell, text, draw)
+        let f_deep = ui.lint_layout(scene, ui.LayoutLintConfig { theme: .Dark })
+        assert f_deep.is_empty()
+
+        // Preserves scroll offset across edits (rebuild_vlist is a no-op when count & height unchanged)
+        let off_before = s.vlist.offset()
+        s.rebuild_vlist()
+        assert s.vlist.offset() == off_before
+    }
+}

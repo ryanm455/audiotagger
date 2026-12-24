@@ -1,0 +1,5 @@
+.blood/
+tagger
+.DS_Store
+*.tmp
+.tagger.tmp.*

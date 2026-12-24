@@ -1,0 +1,63 @@
+namespace tagger
+
+@derive(Copy, Eq)
+priv enum WinId {
+    Main
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, tagger.tag.CloudStatLive, ui.WindowHost, ui.desktop.Host.Live } {
+        let state = tagger.app.AppState.new()
+
+        let cli_args = std.os.args()
+        if !cli_args.is_empty() {
+            let _ = state.ws.open_paths(cli_args)
+            state.refresh_after_ws()
+        }
+
+        let runner = ui.app.Runner.open<WinId, tagger.app.Msg>()
+        defer runner.close()
+        runner.set_quit_policy(.Ask)
+
+        while !state.should_quit {
+            let _ = runner.with_window(WinId.Main) { mut win =>
+                tagger.app.sync_cover_art_texture(mut state, mut win)
+            }
+            let cont = runner.next(
+                mut state,
+                { s, mut sh =>
+                    let spec = ui.app.WindowSpec {
+                        kind: .Standard {
+                            initial_size: ui.app.Size.new(1180.0, 760.0),
+                            min: .Some(ui.app.Size.new(640.0, 440.0)),
+                            close: .Ask,
+                        },
+                        theme: s.theme,
+                        motion: s.motion,
+                        capacity: 2048u64,
+                    }
+                    let mod_n = s.ws.modified_track_count()
+                    let title = if s.ws.tracks.is_empty() {
+                        "Audio Tagger"
+                    } else if mod_n > 0u64 {
+                        "Audio Tagger — ${mod_n} modified"
+                    } else {
+                        "Audio Tagger — ${s.ws.tracks.len()} tracks"
+                    }
+                    sh.window_with(WinId.Main, title, spec)
+                    sh.on_close(tagger.app.Msg.CloseRequested)
+                    sh.on_quit(tagger.app.Msg.CloseRequested)
+                    sh.on_change({ info => tagger.app.Msg.ViewportChanged { w: info.w, h: info.h } })
+                },
+                { _win, s, mut v => tagger.app.draw(s, mut v) },
+                { mut s, move msg, mut cmds => tagger.app.reduce(mut s, move msg, mut cmds) },
+            )
+            if !cont { break }
+        }
+        0u8
+    }
+}
+
+test "bootstrap smoke" {
+    assert 1u64 + 1 == 2
+}
