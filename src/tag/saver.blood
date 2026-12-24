@@ -82,7 +82,8 @@ pub fn load_track(id: u64, path: str, allow_cloud_download: bool) -> Track needs
         .Ok(f) => f
         .Err(_) => return access_denied(id, path.clone(), move filename, move parent_dir, fmt, probe.revision, "Read error")
     }
-    let out_track = try {
+    defer std.sys.Fs.close_quiet(move fd)
+    try {
         let s = std.sys.Fs.stat_fd(fd)?
         if s.kind != .File { fail std.sys.IoError { kind: .Invalid, path: path.clone() } }
         let pair = parse_track_fd(fd, fmt, s.len)?
@@ -91,30 +92,6 @@ pub fn load_track(id: u64, path: str, allow_cloud_download: bool) -> Track needs
         std.sys.IoError { .. } => access_denied(id, path.clone(), filename.clone(), parent_dir.clone(), fmt, latest_rev(path, probe.revision), "Read error")
         TagError.Malformed { detail } => track_from_tag_err(id, path.clone(), filename.clone(), parent_dir.clone(), fmt, latest_rev(path, probe.revision), .Malformed { detail })
         TagError.Unsupported { detail } => track_from_tag_err(id, path.clone(), filename.clone(), parent_dir.clone(), fmt, latest_rev(path, probe.revision), .Unsupported { detail })
-    }
-    std.sys.Fs.close_quiet(move fd)
-    move out_track
-}
-
-priv fn parse_bytes_pair(fmt: AudioFormat, raw: [u8]) -> (MetadataProjection, WriteCap) fails { TagError } {
-    match fmt {
-        .Flac => (parse_flac(raw)?, .ReadWrite)
-        .Mp3 => (parse_mp3(raw)?, .ReadWrite)
-        .M4a => parse_m4a(raw)?
-        .Wav => (parse_wav_readonly(raw)?, .ReadOnly { reason: "WAV editing isn't supported yet" })
-        .Aiff => (parse_aiff_readonly(raw)?, .ReadOnly { reason: "AIFF editing isn't supported yet" })
-        .Ogg => (parse_ogg_readonly(raw)?, .ReadOnly { reason: "Ogg/Opus editing isn't supported yet" })
-        .Unknown => fail TagError.Unsupported { detail: "Unsupported file format" }
-    }
-}
-
-pub fn parse_track_bytes(
-    id: u64, move path: str, move filename: str, move parent_dir: str,
-    fmt: AudioFormat, revision: FileRevision, raw: [u8],
-) -> Track {
-    match try parse_bytes_pair(fmt, raw) {
-        .Ok(pair) => track_from_pair(id, move path, move filename, move parent_dir, fmt, revision, move pair)
-        .Err(err) => track_from_tag_err(id, move path, move filename, move parent_dir, fmt, revision, move err)
     }
 }
 
@@ -137,10 +114,22 @@ priv fn validate_reparse(fmt: AudioFormat, patched: [u8]) -> MetadataProjection 
 }
 
 priv fn remove_temp_quiet(path: str) needs { std.sys.Fs } {
+    // Best-effort temp cleanup: file may already have been renamed or never created.
     match try std.sys.Fs.remove(path) {
         .Ok(_) => ()
         .Err(_) => ()
     }
+}
+
+@derive(Copy)
+priv enum TempWriteErr { Create, Write, Sync }
+
+priv fn write_sync_temp(tmp_path: str, data: [u8]) needs { std.sys.Fs } fails { TempWriteErr } {
+    let fd = std.sys.Fs.open(tmp_path, .CreateNew) catch { std.sys.IoError { .. } => fail .Create }
+    errdefer remove_temp_quiet(tmp_path)
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, data) catch { std.sys.IoError { .. } => fail .Write }
+    std.sys.Fs.sync(fd, .Stable) catch { std.sys.IoError { .. } => fail .Sync }
 }
 
 // 10-step Safe Save Pipeline (AGENTS.md §6.3 + DESIGN.md §6)
@@ -161,8 +150,8 @@ pub fn save_track(track: Track) -> SaveOutcome needs { std.sys.Fs, CloudStat } {
     if pre_probe.nlink > 1u64 { return .Failed { reason: "Refusing to break hard-linked file (nlink > 1)" } }
     if !revision_matches(track.revision, pre_probe.revision) { return .ConflictExternal }
 
-    // 4. Read source container bytes
-    let orig_bytes = match try std.sys.Fs.read_regular_bounded(track.path, 536_870_912u64) {
+    // 4. Read source container bytes without following a final-component symlink (closes TOCTOU)
+    let orig_bytes = match try std.sys.Fs.read_regular_bounded_nofollow(track.path, 536_870_912u64) {
         .Ok(b) => b.into_vec()
         .Err(_) => return .Failed { reason: "Failed to read source file" }
     }
@@ -182,20 +171,11 @@ pub fn save_track(track: Track) -> SaveOutcome needs { std.sys.Fs, CloudStat } {
     // 7. Create exclusive sibling temp file, write & sync
     let seed = std.sys.Fs.temp_seed(track.filename)
     let tmp_path = std.path.join(track.parent_dir, ".tagger.tmp.${seed.0}.${seed.1}.${track.filename}")
-    let fd = match try std.sys.Fs.open(tmp_path, .CreateNew) {
-        .Ok(f) => f
-        .Err(_) => return .Failed { reason: "Could not create sibling temp file" }
-    }
-    if (try std.sys.Fs.write_all(fd, patched.view_of())).is_err() {
-        std.sys.Fs.close_quiet(move fd)
-        remove_temp_quiet(tmp_path)
-        return .Failed { reason: "Failed writing temp file (disk full or permission denied)" }
-    }
-    let sync_ok = (try std.sys.Fs.sync(fd, .Stable)).is_ok()
-    std.sys.Fs.close_quiet(move fd)
-    if !sync_ok {
-        remove_temp_quiet(tmp_path)
-        return .Failed { reason: "Failed syncing temp file to disk" }
+    match try write_sync_temp(tmp_path, patched.view_of()) {
+        .Ok(_) => ()
+        .Err(.Create) => return .Failed { reason: "Could not create sibling temp file" }
+        .Err(.Write) => return .Failed { reason: "Failed writing temp file (disk full or permission denied)" }
+        .Err(.Sync) => return .Failed { reason: "Failed syncing temp file to disk" }
     }
 
     // 8. Recheck external modification right before atomic commit
@@ -211,10 +191,15 @@ pub fn save_track(track: Track) -> SaveOutcome needs { std.sys.Fs, CloudStat } {
         return .ConflictExternal
     }
 
-    // 9. Atomic replace into original path (preserves exact filename!)
+    // 9. Atomic replace into original path (preserves exact filename!) + best-effort parent dir sync
     if (try std.sys.Fs.rename(tmp_path, track.path)).is_err() {
         remove_temp_quiet(tmp_path)
         return .Failed { reason: "Atomic replace failed (refusing unsafe in-place fallback)" }
+    }
+    // Best-effort parent dir fsync for crash durability; rename already committed atomically.
+    match try std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(track.parent_dir)) {
+        .Ok(_) => ()
+        .Err(_) => ()
     }
 
     // 10. Read committed revision & return clean saved projection

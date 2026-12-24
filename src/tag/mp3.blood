@@ -25,21 +25,16 @@ priv fn push_synchsafe(mut out: std.bytes.Bytes, val: u64) {
 }
 
 priv fn skip_id3_delim(payload: [u8], start: u64, enc: u8) -> u64 {
-    let pos = start
     if enc == 0u8 || enc == 3u8 {
-        while pos < payload.len && payload[pos] != 0u8 { pos += 1u64 }
-        return if pos < payload.len { pos + 1u64 } else { pos }
+        let p = std.bytes.find_byte(payload, start, payload.len, 0u8)
+        return if p < payload.len { p + 1u64 } else { payload.len }
     }
+    let pos = start
     while pos + 1u64 < payload.len {
         if payload[pos] == 0u8 && payload[pos + 1u64] == 0u8 { return pos + 2u64 }
         pos += 2u64
     }
     pos
-}
-
-priv fn read_u16_dir(b: [u8], pos: u64, le: bool) -> u32 {
-    if le { b[pos].to_u32() | (b[pos + 1u64].to_u32() << 8u32) }
-    else { (b[pos].to_u32() << 8u32) | b[pos + 1u64].to_u32() }
 }
 
 priv fn decode_utf16(bytes: [u8], force_be: bool) -> str {
@@ -52,11 +47,11 @@ priv fn decode_utf16(bytes: [u8], force_be: bool) -> str {
     }
     let out = std.bytes.Bytes.with_capacity(bytes.len)
     while pos + 1u64 < bytes.len {
-        let u = read_u16_dir(bytes, pos, le)
+        let u = (if le { std.bytes.load_u16_le(bytes, pos) } else { std.bytes.load_u16_be(bytes, pos) }).to_u32()
         pos += 2u64
         if u == 0u32 { break }
         if u >= 0xD800u32 && u <= 0xDBFFu32 && pos + 1u64 < bytes.len {
-            let lo = read_u16_dir(bytes, pos, le)
+            let lo = (if le { std.bytes.load_u16_le(bytes, pos) } else { std.bytes.load_u16_be(bytes, pos) }).to_u32()
             if lo >= 0xDC00u32 && lo <= 0xDFFFu32 {
                 pos += 2u64
                 let _ = out.push_scalar(0x1_0000u32 + ((u - 0xD800u32) << 10u32) + (lo - 0xDC00u32))
@@ -77,21 +72,17 @@ priv fn decode_id3_text(payload: [u8]) -> str {
     if enc == 2u8 { return decode_utf16(body, true) }
     let end = body.len
     while end > 0u64 && body[end - 1u64] == 0u8 { end -= 1u64 }
-    bytes_to_str(body, 0u64, end)
+    std.text.from_utf8_lossy(body[0..end])
 }
 
 priv fn encode_utf16le_bom(s: str) -> Vec<u8> {
     let out = std.bytes.Bytes.with_capacity(s.len() * 2u64 + 4u64)
     out.push_bytes([0xFFu8, 0xFEu8])
-    let pos: u64 = 0u64
-    while pos < s.len() {
-        let dec = std.text.decode_char(s, pos)
-        if dec.len == 0u64 { break }
-        pos += dec.len
-        if dec.c <= 0xFFFFu32 {
-            out.push_u16_le(dec.c.to_u16())
+    for c in s.chars() {
+        if c <= 0xFFFFu32 {
+            out.push_u16_le(c.to_u16())
         } else {
-            let adj = dec.c - 0x1_0000u32
+            let adj = c - 0x1_0000u32
             out.push_u16_le((0xD800u32 + (adj >> 10u32)).to_u16())
             out.push_u16_le((0xDC00u32 + (adj & 0x3FFu32)).to_u16())
         }
@@ -103,12 +94,33 @@ priv fn encode_id3_text_payload(s: str, major: u8) -> Vec<u8> {
     let out = std.bytes.Bytes.with_capacity(s.len() * 2u64 + 4u64)
     if major >= 4u8 {
         out.push_byte(3u8)
-        out.push_bytes(std.bytes.of_str(s).view_of())
+        out.push_str(s)
     } else {
         out.push_byte(1u8)
         out.push_bytes(encode_utf16le_bom(s).view_of())
     }
     out.into_vec()
+}
+
+priv fn comm_description_is_empty(payload: [u8]) -> bool {
+    if payload.len < 5u64 { return false }
+    let enc = payload[0]
+    if enc == 0u8 || enc == 3u8 { return payload[4] == 0u8 }
+    let pos: u64 = 4u64
+    if enc == 1u8 && payload.len >= 6u64 && ((payload[4] == 0xFFu8 && payload[5] == 0xFEu8) || (payload[4] == 0xFEu8 && payload[5] == 0xFFu8)) {
+        pos = 6u64
+    }
+    pos + 1u64 < payload.len && payload[pos] == 0u8 && payload[pos + 1u64] == 0u8
+}
+
+priv fn decode_comm_desc(payload: [u8]) -> str {
+    if payload.len <= 4u64 { return "" }
+    let enc = payload[0]
+    let end = skip_id3_delim(payload, 4u64, enc)
+    let sub = std.bytes.Bytes.with_capacity(1u64 + (end - 4u64))
+    sub.push_byte(enc)
+    sub.push_bytes(payload[4u64..end])
+    decode_id3_text(sub.view_of())
 }
 
 priv fn decode_comm_or_uslt(payload: [u8]) -> str {
@@ -125,7 +137,7 @@ priv fn encode_comm_or_uslt(s: str, major: u8) -> Vec<u8> {
     let out = std.bytes.Bytes.with_capacity(s.len() * 2u64 + 12u64)
     if major >= 4u8 {
         out.push_bytes([3u8, 0x65u8, 0x6Eu8, 0x67u8, 0u8])
-        out.push_bytes(std.bytes.of_str(s).view_of())
+        out.push_str(s)
     } else {
         out.push_bytes([1u8, 0x65u8, 0x6Eu8, 0x67u8, 0xFFu8, 0xFEu8, 0u8, 0u8])
         out.push_bytes(encode_utf16le_bom(s).view_of())
@@ -136,17 +148,19 @@ priv fn encode_comm_or_uslt(s: str, major: u8) -> Vec<u8> {
 priv fn parse_apic_payload(payload: [u8]) -> Option<Picture> {
     if payload.len < 4u64 { return .None }
     let enc = payload[0]
-    let pos = skip_id3_delim(payload, 1u64, 0u8)
-    let mime = decode_latin1(payload[1u64..pos - 1u64])
+    let mime_end = std.bytes.find_byte(payload, 1u64, payload.len, 0u8)
+    if mime_end >= payload.len { return .None }
+    let mime = decode_latin1(payload[1u64..mime_end])
+    let pos = mime_end + 1u64
     if pos >= payload.len { return .None }
     let pic_type = payload[pos]
     let data_pos = skip_id3_delim(payload, pos + 1u64, enc)
     if data_pos >= payload.len { return .None }
-    let img_data = slice_to_vec(payload, data_pos, payload.len)
+    let img_data = payload[data_pos..payload.len].to_vec()
     let dims = probe_picture_dims(img_data.view_of())
     .Some(Picture {
         role: picture_role_from_code(pic_type),
-        mime: if mime.is_empty() { "image/jpeg" } else { mime },
+        mime: if mime.is_empty() { dims.2 ?? "image/jpeg" } else { mime },
         description: "",
         data: move img_data,
         width: dims.0,
@@ -157,7 +171,7 @@ priv fn parse_apic_payload(payload: [u8]) -> Option<Picture> {
 priv fn encode_apic_payload(role: PictureRole, mime: str, data: [u8]) -> Vec<u8> {
     let out = std.bytes.Bytes.with_capacity(16u64 + mime.len() + data.len)
     out.push_byte(0u8)
-    out.push_bytes(std.bytes.of_str(mime).view_of())
+    out.push_str(mime)
     out.push_byte(0u8)
     out.push_byte(picture_role_code(role))
     out.push_byte(0u8)
@@ -176,7 +190,7 @@ priv fn deunsync_bytes(src: [u8]) -> Vec<u8> {
 }
 
 priv fn parse_id3_tag(data: [u8]) -> Id3Tag fails { TagError } {
-    if data.len < 10u64 || data[0] != 'I' || data[1] != 'D' || data[2] != '3' { return Id3Tag {} }
+    if data.len < 10u64 || !std.bytes.starts_with(data, b"ID3") { return Id3Tag {} }
     let major = data[3]
     let minor = data[4]
     let hflags = data[5]
@@ -184,7 +198,7 @@ priv fn parse_id3_tag(data: [u8]) -> Id3Tag fails { TagError } {
     let tag_size = decode_synchsafe(data, 6u64)
     if tag_size > data.len - 10u64 { fail .Malformed { detail: "Truncated ID3v2 tag body" } }
     let raw_body = if (hflags & 0x80u8) != 0u8 { deunsync_bytes(data[10u64..10u64 + tag_size]) }
-                   else { slice_to_vec(data, 10u64, 10u64 + tag_size) }
+                   else { data[10u64..10u64 + tag_size].to_vec() }
     let body = raw_body.view_of()
     let pos: u64 = 0u64
     if (hflags & 0x40u8) != 0u8 && pos + 4u64 <= body.len {
@@ -199,7 +213,13 @@ priv fn parse_id3_tag(data: [u8]) -> Id3Tag fails { TagError } {
         let fflags = std.bytes.load_u16_be(body, pos + 8u64)
         pos += 10u64
         if fsize > body.len - pos { break }
-        frames.push(Id3Frame { id: move id, flags: fflags, payload: slice_to_vec(body, pos, pos + fsize) })
+        let fslice = body[pos..pos + fsize]
+        let payload = if major == 4u8 && (fflags & 0x0002u16) != 0u16 { deunsync_bytes(fslice) } else { fslice.to_vec() }
+        if major == 4u8 && (fflags & 0x0001u16) != 0u16 && payload.len() >= 4u64 {
+            payload = payload[4u64..payload.len()].to_vec()
+        }
+        let clean_flags = if major == 4u8 { fflags & 0xFFFCu16 } else { fflags }
+        frames.push(Id3Frame { id: move id, flags: clean_flags, payload: move payload })
         pos += fsize
     }
     Id3Tag { present: true, version_major: major, version_minor: minor, header_flags: hflags, audio_offset: 10u64 + tag_size, frames: move frames }
@@ -223,6 +243,18 @@ priv fn probe_mp3_audio_tech(data: [u8], start: u64, major: u8, file_size: u64) 
                 t.channels = if ((data[i + 3u64] >> 6u8) & 0x3u8) == 3u8 { 1u8 } else { 2u8 }
                 let audio_bytes = if file_size > start { file_size - start } else { 0u64 }
                 t.duration_ms = (audio_bytes * 8u64) / t.bitrate_kbps.to_u64()
+                // Prefer Xing/Info VBR header frame count when present
+                let xoff = i + 4u64 + (if t.channels == 1u8 { 17u64 } else { 32u64 })
+                if xoff + 12u64 <= data.len && (std.bytes.eq(data[xoff..xoff + 4u64], b"Xing") || std.bytes.eq(data[xoff..xoff + 4u64], b"Info")) {
+                    let xflags = std.bytes.load_u32_be(data, xoff + 4u64)
+                    if (xflags & 1u32) != 0u32 {
+                        let vbr_frames = std.bytes.load_u32_be(data, xoff + 8u64).to_u64()
+                        if vbr_frames > 0u64 && t.sample_rate_hz > 0u32 {
+                            t.duration_ms = (vbr_frames * 1152u64 * 1000u64) / t.sample_rate_hz.to_u64()
+                            if t.duration_ms > 0u64 { t.bitrate_kbps = ((audio_bytes * 8u64) / t.duration_ms).to_u32() }
+                        }
+                    }
+                }
                 break
             }
         }
@@ -250,10 +282,15 @@ priv fn parse_mp3_with_size(data: [u8], file_size: u64) -> MetadataProjection fa
                 proj.raw_records.push(RawRecord { kind: "APIC", key: picture_role_label(pic.role), preview: format_pic_preview(pic), preserved: true })
                 proj.pictures.push(move pic)
             }
-        } else if f.id == "COMM" || f.id == "USLT" {
+        } else if f.id == "COMM" {
             let txt = decode_comm_or_uslt(f.payload.view_of())
-            let fid = if f.id == "COMM" { FieldId.Comment } else { FieldId.Lyrics }
-            if !txt.is_empty() && proj.values(fid).is_empty() { proj.push_value(fid, txt.clone()) }
+            let is_user_comm = comm_description_is_empty(f.payload.view_of())
+            if is_user_comm && !txt.is_empty() && !proj.has_field(.Comment) { proj.push_value(.Comment, txt.clone()) }
+            let preview = if is_user_comm { txt } else { "${decode_comm_desc(f.payload.view_of())}: ${txt}" }
+            proj.raw_records.push(RawRecord { kind: "ID3", key: f.id, preview, preserved: true })
+        } else if f.id == "USLT" {
+            let txt = decode_comm_or_uslt(f.payload.view_of())
+            if !txt.is_empty() && !proj.has_field(.Lyrics) { proj.push_value(.Lyrics, txt.clone()) }
             proj.raw_records.push(RawRecord { kind: "ID3", key: f.id, preview: txt, preserved: true })
         } else {
             match id3_frame_to_field(f.id) {
@@ -278,7 +315,7 @@ pub fn parse_mp3(data: [u8]) -> MetadataProjection fails { TagError } {
 // Streaming MP3 metadata reader: reads ONLY ID3v2 header/tag + 4 KB for MPEG frame probing!
 pub fn parse_mp3_fd(fd: std.os.Fd, file_size: u64) -> MetadataProjection needs { std.sys.Fs } fails { TagError, std.sys.IoError } {
     let hdr = read_up_to(fd, 0u64, std.num.min(10u64, file_size))?
-    let read_len = if hdr.len() >= 10u64 && hdr[0] == 'I' && hdr[1] == 'D' && hdr[2] == '3' {
+    let read_len = if hdr.len() >= 10u64 && std.bytes.starts_with(hdr.view_of(), b"ID3") {
         let major = hdr[3]
         if major != 3u8 && major != 4u8 { fail .Unsupported { detail: "ID3v2.${major} is read-only/unsupported" } }
         let tag_size = decode_synchsafe(hdr.view_of(), 6u64)
@@ -325,13 +362,26 @@ pub fn patch_mp3(data: [u8], saved: MetadataProjection, staged: StagedEdits) -> 
     let out_frames: Vec<Id3Frame> = []
     let front_replaced = false
 
-    for i in 0..tag.frames.len() {
-        let f = tag.frames[i].clone()
+    let apic_count: u64 = 0
+    let has_explicit_front = false
+    for f in tag.frames {
         if f.id == "APIC" {
-            let is_front = match parse_apic_payload(f.payload.view_of()) { .Some(p) => p.role == .FrontCover, .None => false }
+            apic_count += 1
+            if parse_apic_payload(f.payload.view_of()) is .Some(p) && p.role == .FrontCover {
+                has_explicit_front = true
+            }
+        }
+    }
+
+    for f in tag.frames {
+        if f.id == "APIC" {
+            let is_front = match parse_apic_payload(f.payload.view_of()) {
+                .Some(p) => is_effective_front(has_explicit_front, apic_count, p.role)
+                .None => false
+            }
             if is_front {
                 match staged.art {
-                    .Keep => out_frames.push(move f)
+                    .Keep => out_frames.push(f.clone())
                     .RemoveFront => ()
                     .SetFront { mime, data: art_data, .. } => {
                         if !front_replaced {
@@ -341,13 +391,16 @@ pub fn patch_mp3(data: [u8], saved: MetadataProjection, staged: StagedEdits) -> 
                     }
                 }
             } else {
-                out_frames.push(move f)
+                out_frames.push(f.clone())
             }
         } else if (f.id == "TRCK" && track_touched) || (f.id == "TPOS" && disc_touched) {
             // Replaced below
+        } else if f.id == "COMM" && !comm_description_is_empty(f.payload.view_of()) {
+            // Preserve iTunes/vendor COMM frames with non-empty short description (e.g. iTunNORM, iTunSMPB)
+            out_frames.push(f.clone())
         } else {
             let keep = match id3_frame_to_field(f.id) { .Some(fid) => staged.field_op(fid) is .Keep, .None => true }
-            if keep { out_frames.push(move f) }
+            if keep { out_frames.push(f.clone()) }
         }
     }
 
@@ -355,8 +408,7 @@ pub fn patch_mp3(data: [u8], saved: MetadataProjection, staged: StagedEdits) -> 
     if disc_touched { push_id3_pair(mut out_frames, "TPOS", saved, staged, .Disc, .DiscTotal, major) }
 
     let single_fields: Vec<FieldId> = [.Title, .Artist, .AlbumArtist, .Album, .Date, .Genre, .Composer, .Grouping, .Bpm, .Key, .Comment, .Lyrics]
-    for i in 0..single_fields.len() {
-        let fid = single_fields[i]
+    for fid in single_fields {
         if staged.field_op(fid) is .Set { values } && !values.is_empty() {
             let pl = if fid == .Comment || fid == .Lyrics { encode_comm_or_uslt(values[0].clone(), major) }
                      else { encode_id3_text_payload(std.text.join(values, " / "), major) }
@@ -369,19 +421,19 @@ pub fn patch_mp3(data: [u8], saved: MetadataProjection, staged: StagedEdits) -> 
     }
 
     let body = std.bytes.Bytes.with_capacity(512u64)
-    for i in 0..out_frames.len() {
-        let idb = std.bytes.of_str(out_frames[i].id)
-        if idb.len() != 4u64 { continue }
-        body.push_bytes(idb.view_of())
-        let plen = out_frames[i].payload.len()
+    for f in out_frames {
+        if f.id.len() != 4u64 { continue }
+        body.push_str(f.id)
+        let plen = f.payload.len()
         if major >= 4u8 { push_synchsafe(mut body, plen) } else { body.push_u32_be(plen.to_u32()) }
-        body.push_u16_be(out_frames[i].flags)
-        body.push_bytes(out_frames[i].payload.view_of())
+        body.push_u16_be(f.flags)
+        body.push_bytes(f.payload.view_of())
     }
-    for _p in 0..128u64 { body.push_byte(0u8) }
+    body.resize(body.len() + 128u64, 0u8)
 
     let out = std.bytes.Bytes.with_capacity(10u64 + body.len() + (data.len - tag.audio_offset))
-    out.push_bytes([0x49u8, 0x44u8, 0x33u8, major, 0u8, 0u8])
+    out.push_bytes(b"ID3")
+    out.push_bytes([major, 0u8, 0u8])
     push_synchsafe(mut out, body.len())
     out.push_bytes(body.view_of())
     if tag.audio_offset < data.len { out.push_bytes(data[tag.audio_offset..data.len]) }

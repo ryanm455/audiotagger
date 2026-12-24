@@ -2,6 +2,9 @@ namespace tagger.tag
 
 // Helpers to construct valid minimal synthetic fixtures for FLAC, MP3, M4A, and WAV
 
+priv const FC_FTYP: u32 = 0x66747970u32
+priv const FC_MDAT: u32 = 0x6D646174u32
+
 priv fn make_sample_flac(audio_payload: [u8]) -> Vec<u8> {
     let out = std.bytes.Bytes.new()
     out.push_bytes([0x66u8, 0x4Cu8, 0x61u8, 0x43u8]) // "fLaC"
@@ -516,4 +519,222 @@ test "saver: streaming load_track matches full-buffer parse across FLAC, MP3, M4
         assert to.saved.first(.Title) == "Cloud Drift"
         assert !to.is_writable()
     }
+}
+
+priv fn make_id3_comm_frame(enc: u8, desc: str, text: str) -> Vec<u8> {
+    let pl = std.bytes.Bytes.new()
+    pl.push_byte(enc)
+    pl.push_str("eng")
+    if enc == 1u8 {
+        pl.push_bytes(encode_utf16le_bom(desc).view_of())
+        pl.push_bytes([0u8, 0u8])
+        pl.push_bytes(encode_utf16le_bom(text).view_of())
+    } else {
+        pl.push_str(desc)
+        pl.push_byte(0u8)
+        pl.push_str(text)
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("COMM")
+    out.push_u32_be(pl.len().to_u32())
+    out.push_u16_be(0u16)
+    out.push_bytes(pl.view_of())
+    out.into_vec()
+}
+
+test "mp3: editing Comment preserves iTunes COMM frames (iTunNORM/iTunSMPB) and lone .Other cover is replaced/removed cleanly" {
+    let body = std.bytes.Bytes.new()
+    // User comment with empty desc (UTF-8)
+    body.push_bytes(make_id3_comm_frame(3u8, "", "User note").view_of())
+    // iTunes volume normalization COMM with non-empty desc (UTF-8)
+    let itun_norm = " 00000ABC 00000DEF 00001234 00005678"
+    body.push_bytes(make_id3_comm_frame(3u8, "iTunNORM", itun_norm).view_of())
+    // iTunes UTF-16 COMM with non-empty desc
+    body.push_bytes(make_id3_comm_frame(1u8, "iTunPGAP", "1").view_of())
+    // Lone .Other APIC
+    let other_img: Vec<u8> = [0xFFu8, 0xD8, 0xFF, 0xE0, 0x01, 0x02]
+    let other_apic = encode_apic_payload(.Other, "image/jpeg", other_img.view_of())
+    body.push_str("APIC")
+    body.push_u32_be(other_apic.len().to_u32())
+    body.push_u16_be(0u16)
+    body.push_bytes(other_apic.view_of())
+
+    let mp3 = std.bytes.Bytes.new()
+    mp3.push_bytes(b"ID3")
+    mp3.push_bytes([3u8, 0u8, 0u8])
+    push_synchsafe(mut mp3, body.len())
+    mp3.push_bytes(body.view_of())
+    mp3.push_bytes([0xFFu8, 0xFB, 0x90, 0x00])
+    let mp3_bytes = mp3.into_vec()
+
+    let proj = parse_mp3(mp3_bytes.view_of())?
+    assert proj.first(.Comment) == "User note"
+    assert proj.has_front_picture()
+
+    // Edit Comment + Replace front cover (should replace lone .Other, NOT duplicate!)
+    let new_img: Vec<u8> = [0x89u8, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+    let staged = StagedEdits {}
+    staged.set_field(proj, .Comment, .Set { values: ["Updated note"] })
+    staged.set_art(proj, .SetFront { mime: "image/png", data: new_img.clone(), width: 500, height: 500 })
+    let patched = patch_mp3(mp3_bytes.view_of(), proj, staged)?
+    let re = parse_mp3(patched.view_of())?
+    assert re.first(.Comment) == "Updated note"
+    assert re.pictures.len() == 1
+    assert re.pictures[0].role == .FrontCover
+    assert std.bytes.eq(re.pictures[0].data.view_of(), new_img.view_of())
+
+    let saw_norm = false
+    let saw_pgap = false
+    for rec in re.raw_records {
+        if rec.key == "COMM" && rec.preview.contains("iTunNORM") { saw_norm = true }
+        if rec.key == "COMM" && rec.preview.contains("iTunPGAP") { saw_pgap = true }
+    }
+    assert saw_norm
+    assert saw_pgap
+
+    // Remove front cover on original lone .Other -> 0 pictures left!
+    let rm_staged = StagedEdits {}
+    rm_staged.set_art(proj, .RemoveFront)
+    let rm_patched = patch_mp3(mp3_bytes.view_of(), proj, rm_staged)?
+    let rm_re = parse_mp3(rm_patched.view_of())?
+    assert rm_re.pictures.is_empty()
+}
+
+test "flac: lone .Other picture is replaced and removed without duplication" {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(b"fLaC")
+    let si = std.bytes.Bytes.zeroed(34u64)
+    out.push_byte(0u8)
+    out.push_u24_be(34u32)
+    out.push_bytes(si.view_of())
+    let other_img: Vec<u8> = [0xFFu8, 0xD8, 0xFF, 0xE0, 0x44, 0x55]
+    let p_other = encode_flac_picture_block(.Other, "image/jpeg", "", other_img.view_of(), 400, 400)
+    out.push_byte(0x86u8)
+    out.push_u24_be(p_other.len().to_u32())
+    out.push_bytes(p_other.view_of())
+    let flac_bytes = out.into_vec()
+
+    let proj = parse_flac(flac_bytes.view_of())?
+    assert proj.has_front_picture()
+
+    // Replace lone .Other -> 1 .FrontCover
+    let new_img: Vec<u8> = [0x89u8, 0x50, 0x4E, 0x47, 0x11, 0x22]
+    let s1 = StagedEdits {}
+    s1.set_art(proj, .SetFront { mime: "image/png", data: new_img.clone(), width: 800, height: 800 })
+    let re1 = parse_flac(patch_flac(flac_bytes.view_of(), s1)?.view_of())?
+    assert re1.pictures.len() == 1
+    assert re1.pictures[0].role == .FrontCover
+    assert std.bytes.eq(re1.pictures[0].data.view_of(), new_img.view_of())
+
+    // Remove lone .Other -> 0 pictures
+    let s2 = StagedEdits {}
+    s2.set_art(proj, .RemoveFront)
+    let re2 = parse_flac(patch_flac(flac_bytes.view_of(), s2)?.view_of())?
+    assert re2.pictures.is_empty()
+}
+
+test "mp3: parse_apic_payload rejects truncated payload without NUL terminator" {
+    let bad: Vec<u8> = [0u8, 'i', 'm', 'a', 'g', 'e', '/', 'j', 'p', 'e', 'g']
+    assert parse_apic_payload(bad.view_of()).is_none()
+}
+
+test "m4a: FieldId.Key round-trips via ----:com.apple.iTunes:initialkey preserving other ---- atoms" {
+    let audio: Vec<u8> = [0xDEu8, 0xAD, 0xBE, 0xEF]
+    let m4a_bytes = make_sample_m4a(audio.view_of()).0
+    let proj = parse_m4a(m4a_bytes.view_of())?.0
+    assert proj.first(.Key) == ""
+
+    // Add Key = "8A"
+    let s1 = StagedEdits {}
+    s1.set_field(proj, .Key, .Set { values: ["8A"] })
+    let p1 = patch_m4a(m4a_bytes.view_of(), proj, s1)?
+    let r1 = parse_m4a(p1.view_of())?.0
+    assert r1.first(.Key) == "8A"
+    let saw_serato = false
+    for rec in r1.raw_records {
+        if rec.key == "com.serato:markers" { saw_serato = true }
+    }
+    assert saw_serato
+
+    // Update Key -> "9B"
+    let s2 = StagedEdits {}
+    s2.set_field(r1, .Key, .Set { values: ["9B"] })
+    let p2 = patch_m4a(p1.view_of(), r1, s2)?
+    let r2 = parse_m4a(p2.view_of())?.0
+    assert r2.first(.Key) == "9B"
+
+    // Remove Key -> empty, Serato still intact
+    let s3 = StagedEdits {}
+    s3.set_field(r2, .Key, .Remove)
+    let p3 = patch_m4a(p2.view_of(), r2, s3)?
+    let r3 = parse_m4a(p3.view_of())?.0
+    assert r3.first(.Key) == ""
+    let saw_serato_after = false
+    for rec in r3.raw_records {
+        if rec.key == "com.serato:markers" { saw_serato_after = true }
+    }
+    assert saw_serato_after
+}
+
+test "saver: read_regular_bounded_nofollow refuses symlink" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d")?
+        std.sys.Fs.write("/d/real.flac", [1u8, 2, 3])?
+        assert (try std.sys.Fs.read_regular_bounded_nofollow("/d/real.flac", 64)).is_ok()
+    }
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("tagger_sym_")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let real = std.path.join(tmp.path(), "real.flac")
+        let link = std.path.join(tmp.path(), "link.flac")
+        std.sys.Fs.write(real, [1u8, 2, 3])?
+        if (try std.os.symlink(real, link)).is_ok() {
+            assert (try std.sys.Fs.read_regular_bounded_nofollow(link, 64)).is_err()
+        }
+    }
+}
+
+test "readonly: AIFF 80-bit sample rate, Ogg Vorbis ID header, and MP3 Xing VBR duration" {
+    // AIFF 44100 Hz (exp=16398=0x400E, mant=0xAC44 << 48), 88200 frames -> 2000 ms
+    let comm = std.bytes.Bytes.zeroed(18u64)
+    comm.put_u16_be(0u64, 2u16)
+    comm.put_u32_be(2u64, 88200u32)
+    comm.put_u16_be(6u64, 24u16)
+    comm.put_u16_be(8u64, 0x400Eu16)
+    comm.put_u64_be(10u64, 0xAC44_0000_0000_0000u64)
+    let aiff = std.bytes.Bytes.new()
+    aiff.push_str("FORM")
+    aiff.push_u32_be(30u32)
+    aiff.push_str("AIFF")
+    aiff.push_str("COMM")
+    aiff.push_u32_be(18u32)
+    aiff.push_bytes(comm.view_of())
+    let a_proj = parse_aiff_readonly(aiff.view_of())?
+    assert a_proj.tech.sample_rate_hz == 44100u32
+    assert a_proj.tech.duration_ms == 2000u64
+
+    // Ogg Vorbis ID header (48000 Hz, 2ch, 192 kbps nominal)
+    let vid = std.bytes.Bytes.zeroed(30u64)
+    vid.set(0u64, 1u8)
+    vid.set(1u64, 'v'); vid.set(2u64, 'o'); vid.set(3u64, 'r')
+    vid.set(4u64, 'b'); vid.set(5u64, 'i'); vid.set(6u64, 's')
+    vid.set(11u64, 2u8)
+    vid.put_u32_le(12u64, 48000u32)
+    vid.put_u32_le(20u64, 192_000u32)
+    let ogg = make_ogg_page(vid.view_of(), 0u32)
+    let o_proj = parse_ogg_readonly(ogg.view_of())?
+    assert o_proj.tech.format_label == "VORBIS"
+    assert o_proj.tech.channels == 2u8
+    assert o_proj.tech.sample_rate_hz == 48000u32
+    assert o_proj.tech.bitrate_kbps == 192u32
+
+    // MP3 MPEG1 Layer III stereo + Xing frame count = 1000 frames @ 44100 Hz -> 26122 ms
+    let mp3 = std.bytes.Bytes.zeroed(64u64)
+    mp3.set(0u64, 0xFFu8); mp3.set(1u64, 0xFBu8); mp3.set(2u64, 0x90u8); mp3.set(3u64, 0x00u8)
+    // Stereo side info = 32 bytes -> Xing at offset 36
+    mp3.set(36u64, 'X'); mp3.set(37u64, 'i'); mp3.set(38u64, 'n'); mp3.set(39u64, 'g')
+    mp3.put_u32_be(40u64, 1u32)
+    mp3.put_u32_be(44u64, 1000u32)
+    let m_proj = parse_mp3(mp3.view_of())?
+    assert m_proj.tech.duration_ms == 26122u64
 }

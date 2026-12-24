@@ -72,50 +72,24 @@ pub fn format_short_label(fmt: AudioFormat) -> str {
 }
 
 pub fn format_from_extension(path: str) -> AudioFormat {
-    let lower = ascii_lower(path)
-    if lower.ends_with(".flac") { return .Flac }
-    if lower.ends_with(".mp3") { return .Mp3 }
-    if lower.ends_with(".m4a") || lower.ends_with(".mp4") || lower.ends_with(".m4b") { return .M4a }
-    if lower.ends_with(".wav") || lower.ends_with(".wave") { return .Wav }
-    if lower.ends_with(".aiff") || lower.ends_with(".aif") || lower.ends_with(".aifc") { return .Aiff }
-    if lower.ends_with(".ogg") || lower.ends_with(".opus") { return .Ogg }
+    let .Some(ext) = std.path.extension_view(path) else { return .Unknown }
+    let n = ext.len()
+    if std.bytes.eq_ignore_ascii_case(ext, 0, n, "flac") { return .Flac }
+    if std.bytes.eq_ignore_ascii_case(ext, 0, n, "mp3") { return .Mp3 }
+    if std.bytes.eq_ignore_ascii_case(ext, 0, n, "m4a") || std.bytes.eq_ignore_ascii_case(ext, 0, n, "mp4") || std.bytes.eq_ignore_ascii_case(ext, 0, n, "m4b") { return .M4a }
+    if std.bytes.eq_ignore_ascii_case(ext, 0, n, "wav") || std.bytes.eq_ignore_ascii_case(ext, 0, n, "wave") { return .Wav }
+    if std.bytes.eq_ignore_ascii_case(ext, 0, n, "aiff") || std.bytes.eq_ignore_ascii_case(ext, 0, n, "aif") || std.bytes.eq_ignore_ascii_case(ext, 0, n, "aifc") { return .Aiff }
+    if std.bytes.eq_ignore_ascii_case(ext, 0, n, "ogg") || std.bytes.eq_ignore_ascii_case(ext, 0, n, "opus") { return .Ogg }
     .Unknown
 }
 
 pub fn is_supported_audio_path(path: str) -> bool { format_from_extension(path) != .Unknown }
 
-pub fn ascii_lower(s: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(s.len())
-    for i in 0..s.len() {
-        let b = s.byte(i)
-        out.push_byte(if b >= 'A' && b <= 'Z' { b + 32u8 } else { b })
-    }
-    out.into_str_lossy()
-}
-
-priv fn ascii_upper(s: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(s.len())
-    for i in 0..s.len() {
-        let b = s.byte(i)
-        out.push_byte(if b >= 'a' && b <= 'z' { b - 32u8 } else { b })
-    }
-    out.into_str_lossy()
-}
-
-priv fn slice_to_vec(src: [u8], from: u64, to: u64) -> Vec<u8> {
-    let b = std.bytes.Bytes.with_capacity(if to > from { to - from } else { 0u64 })
-    if to > from { b.push_bytes(src[from..to]) }
-    b.into_vec()
-}
-
-priv fn bytes_to_str(src: [u8], from: u64, to: u64) -> str {
-    std.bytes.Bytes.from_vec(slice_to_vec(src, from, to)).into_str_lossy()
-}
+pub fn ascii_lower(s: str) -> str { std.text.ascii_lower_str(s) }
 
 priv fn decode_latin1(bytes: [u8]) -> str {
     let out = std.bytes.Bytes.with_capacity(bytes.len)
-    for i in 0..bytes.len {
-        let b = bytes[i]
+    for b in bytes {
         if b == 0u8 { break }
         if b < 0x80u8 { out.push_byte(b) } else { let _ = out.push_scalar(b.to_u32()) }
     }
@@ -123,14 +97,17 @@ priv fn decode_latin1(bytes: [u8]) -> str {
 }
 
 priv fn split_pair_slash(s: str) -> (str, str) {
-    match try s.find("/") {
-        .Ok(idx) => (s[0..idx].trim(), s[idx + 1u64..s.len()].trim())
+    match try std.text.split_once(s, "/") {
+        .Ok(p) => (p.before.trim(), p.after.trim())
         .Err(_) => (s.trim(), "")
     }
 }
 
-priv fn probe_picture_dims(data: [u8]) -> (u32, u32) {
-    match image.probe(data, image.Caps.default()) { .Some(h) => (h.w, h.h), .None => (0u32, 0u32) }
+priv fn probe_picture_dims(data: [u8]) -> (u32, u32, Option<str>) {
+    match image.probe(data, image.Caps.default()) {
+        .Some(h) => (h.w, h.h, .Some(h.format.mime()))
+        .None => (0u32, 0u32, .None)
+    }
 }
 
 priv fn format_pic_preview(pic: Picture) -> str {
@@ -209,112 +186,137 @@ pub struct MetadataProjection {
 
 pub fn MetadataProjection.values(m: MetadataProjection, f: FieldId) -> Vec<str> { m.fields.lookup(f) ?? [] }
 pub fn MetadataProjection.first(m: MetadataProjection, f: FieldId) -> str {
-    let vs = m.values(f)
-    if vs.is_empty() { "" } else { vs[0].clone() }
+    match m.fields.get_view(f) {
+        .Some(vs) if !vs.is_empty() => vs[0].clone()
+        _ => ""
+    }
+}
+pub fn MetadataProjection.has_field(m: MetadataProjection, f: FieldId) -> bool {
+    match m.fields.get_view(f) { .Some(vs) => !vs.is_empty(), .None => false }
 }
 pub fn MetadataProjection.push_value(mut m: MetadataProjection, f: FieldId, move val: str) {
-    if val.is_empty() { return }
-    let cur = m.values(f)
-    cur.push(move val)
-    m.fields.insert(f, move cur)
+    if !val.is_empty() { m.fields.push_entry(f, move val) }
 }
 priv fn push_pair_field(mut proj: MetadataProjection, num_f: FieldId, tot_f: FieldId, val: str, only_if_tot_empty: bool) {
     let pair = split_pair_slash(val)
     if !pair.0.is_empty() { proj.push_value(num_f, pair.0) }
-    if !pair.1.is_empty() && (!only_if_tot_empty || proj.values(tot_f).is_empty()) { proj.push_value(tot_f, pair.1) }
+    if !pair.1.is_empty() && (!only_if_tot_empty || !proj.has_field(tot_f)) { proj.push_value(tot_f, pair.1) }
 }
+
+pub fn art_fingerprint(mime: str, data: [u8], width: u32, height: u32) -> str {
+    "${mime}:${data.len}:${width}x${height}:${std.hash.wyhash(data, 0)}"
+}
+
 pub fn picture_fingerprint(pic: Picture) -> str {
-    let n = pic.data.len()
-    let h0: u64 = if n > 0u64 { pic.data[0].to_u64() } else { 0u64 }
-    let h1: u64 = if n > 1u64 { pic.data[n / 2u64].to_u64() } else { 0u64 }
-    let h2: u64 = if n > 2u64 { pic.data[n - 1u64].to_u64() } else { 0u64 }
-    "${pic.mime}:${n}:${pic.width}x${pic.height}:${h0}:${h1}:${h2}"
+    art_fingerprint(pic.mime, pic.data.view_of(), pic.width, pic.height)
+}
+
+priv fn is_effective_front(has_explicit_front: bool, total_pics: u64, role: PictureRole) -> bool {
+    if has_explicit_front { role == .FrontCover } else { total_pics == 1 && role == .Other }
+}
+
+pub fn MetadataProjection.front_picture_index(m: MetadataProjection) -> Option<u64> {
+    for i in 0..m.pictures.len() {
+        if m.pictures[i].role == .FrontCover { return .Some(i) }
+    }
+    if m.pictures.len() == 1 && m.pictures[0].role == .Other { return .Some(0) }
+    .None
+}
+
+pub fn MetadataProjection.front_art_meta(m: MetadataProjection) -> Option<(u64, u32, u32)> {
+    match m.front_picture_index() {
+        .Some(i) => .Some((m.pictures[i].data.len(), m.pictures[i].width, m.pictures[i].height))
+        .None => .None
+    }
 }
 
 pub fn MetadataProjection.has_front_picture(m: MetadataProjection) -> bool {
-    for i in 0..m.pictures.len() {
-        if m.pictures[i].role == .FrontCover { return true }
-    }
-    m.pictures.len() == 1 && m.pictures[0].role == .Other
+    m.front_picture_index().is_some()
 }
 
 pub fn MetadataProjection.front_picture_key(m: MetadataProjection) -> Option<str> {
-    for i in 0..m.pictures.len() {
-        if m.pictures[i].role == .FrontCover { return .Some(picture_fingerprint(m.pictures[i])) }
+    match m.front_picture_index() {
+        .Some(i) => .Some(picture_fingerprint(m.pictures[i]))
+        .None => .None
     }
-    if m.pictures.len() == 1 && m.pictures[0].role == .Other { return .Some(picture_fingerprint(m.pictures[0])) }
-    .None
 }
 
 pub fn MetadataProjection.front_picture(m: MetadataProjection) -> Option<Picture> {
-    for i in 0..m.pictures.len() {
-        if m.pictures[i].role == .FrontCover { return .Some(m.pictures[i].clone()) }
+    match m.front_picture_index() {
+        .Some(i) => .Some(m.pictures[i].clone())
+        .None => .None
     }
-    if m.pictures.len() == 1 && m.pictures[0].role == .Other { return .Some(m.pictures[0].clone()) }
-    .None
 }
 
 @derive(Eq)
 pub struct StagedEdits { pub fields: Map<FieldId, FieldOp> = Map.new(), pub art: ArtOp = .Keep }
 
-pub fn vec_str_eq(a: Vec<str>, b: Vec<str>) -> bool {
-    if a.len() != b.len() { return false }
-    for i in 0..a.len() { if a[i] != b[i] { return false } }
-    true
-}
+// Compatibility shim retained until ops-reducer switches callers to `==`.
+pub fn vec_str_eq(a: Vec<str>, b: Vec<str>) -> bool { a == b }
 
-priv fn front_art_eq(base: Option<Picture>, mime: str, data: [u8]) -> bool {
-    match base { .Some(p) => p.mime == mime && std.bytes.eq(p.data.view_of(), data), .None => false }
+priv fn front_art_eq(saved: MetadataProjection, mime: str, data: [u8]) -> bool {
+    match saved.front_picture_index() {
+        .Some(i) => saved.pictures[i].mime == mime && std.bytes.eq(saved.pictures[i].data.view_of(), data)
+        .None => false
+    }
 }
 
 pub fn StagedEdits.field_op(s: StagedEdits, f: FieldId) -> FieldOp { s.fields.lookup(f) ?? .Keep }
 
 pub fn StagedEdits.set_field(mut s: StagedEdits, saved: MetadataProjection, f: FieldId, move op: FieldOp) {
-    let base = saved.values(f)
+    let base_view = saved.fields.get_view(f)
+    let base_empty = match base_view { .Some(v) => v.is_empty(), .None => true }
     match op {
         .Keep => { let _ = s.fields.remove(f) }
-        .Remove => if base.is_empty() { let _ = s.fields.remove(f) } else { s.fields.insert(f, .Remove) }
+        .Remove => if base_empty { let _ = s.fields.remove(f) } else { s.fields.insert(f, .Remove) }
         .Set { values } => {
             if values.is_empty() {
-                if base.is_empty() { let _ = s.fields.remove(f) } else { s.fields.insert(f, .Remove) }
-            } else if vec_str_eq(values, base) { let _ = s.fields.remove(f) }
-            else { s.fields.insert(f, .Set { values: move values }) }
+                if base_empty { let _ = s.fields.remove(f) } else { s.fields.insert(f, .Remove) }
+            } else {
+                let same = match base_view { .Some(v) => values == v, .None => false }
+                if same { let _ = s.fields.remove(f) }
+                else { s.fields.insert(f, .Set { values: move values }) }
+            }
         }
     }
 }
 
 pub fn StagedEdits.set_art(mut s: StagedEdits, saved: MetadataProjection, move op: ArtOp) {
-    let base = saved.front_picture()
     s.art = match op {
         .Keep => .Keep
-        .RemoveFront => if base.is_none() { .Keep } else { .RemoveFront }
+        .RemoveFront => if !saved.has_front_picture() { .Keep } else { .RemoveFront }
         .SetFront { mime, data, width, height } =>
-            if front_art_eq(base, mime, data.view_of()) { .Keep }
+            if front_art_eq(saved, mime, data.view_of()) { .Keep }
             else { .SetFront { mime: move mime, data: move data, width, height } }
     }
 }
 
 pub fn StagedEdits.effective_values(s: StagedEdits, saved: MetadataProjection, f: FieldId) -> Vec<str> {
-    match s.field_op(f) { .Keep => saved.values(f), .Remove => [], .Set { values } => values }
+    match s.fields.get_view(f) {
+        .Some(.Remove) => []
+        .Some(.Set { values }) => values.clone()
+        _ => saved.values(f)
+    }
 }
 pub fn StagedEdits.effective_first(s: StagedEdits, saved: MetadataProjection, f: FieldId) -> str {
-    match s.field_op(f) {
-        .Keep => saved.first(f)
-        .Remove => ""
-        .Set { values } => if values.is_empty() { "" } else { values[0].clone() }
+    match s.fields.get_view(f) {
+        .Some(.Remove) => ""
+        .Some(.Set { values }) => if values.is_empty() { "" } else { values[0].clone() }
+        _ => saved.first(f)
+    }
+}
+pub fn StagedEdits.effective_front_art_meta(s: StagedEdits, saved: MetadataProjection) -> Option<(u64, u32, u32)> {
+    match s.art {
+        .Keep => saved.front_art_meta()
+        .RemoveFront => .None
+        .SetFront { data, width, height, .. } => .Some((data.len(), width, height))
     }
 }
 pub fn StagedEdits.effective_front_art_key(s: StagedEdits, saved: MetadataProjection) -> Option<str> {
     match s.art {
         .Keep => saved.front_picture_key()
         .RemoveFront => .None
-        .SetFront { mime, data, width, height } => {
-            let n = data.len()
-            let h0: u64 = if n > 0u64 { data[0].to_u64() } else { 0u64 }
-            let h1: u64 = if n > 1u64 { data[n / 2u64].to_u64() } else { 0u64 }
-            let h2: u64 = if n > 2u64 { data[n - 1u64].to_u64() } else { 0u64 }
-            .Some("${mime}:${n}:${width}x${height}:${h0}:${h1}:${h2}")
-        }
+        .SetFront { mime, data, width, height } => .Some(art_fingerprint(mime, data.view_of(), width, height))
     }
 }
 pub fn StagedEdits.effective_front_art(s: StagedEdits, saved: MetadataProjection) -> Option<Picture> {
@@ -325,25 +327,27 @@ pub fn StagedEdits.effective_front_art(s: StagedEdits, saved: MetadataProjection
     }
 }
 pub fn StagedEdits.is_field_modified(s: StagedEdits, saved: MetadataProjection, f: FieldId) -> bool {
-    match s.field_op(f) {
-        .Keep => false
-        .Remove => !saved.values(f).is_empty()
-        .Set { values } => !vec_str_eq(values, saved.values(f))
+    match s.fields.get_view(f) {
+        .Some(.Remove) => saved.has_field(f)
+        .Some(.Set { values }) => match saved.fields.get_view(f) {
+            .Some(base) => values != base
+            .None => !values.is_empty()
+        }
+        _ => false
     }
 }
 pub fn StagedEdits.is_art_modified(s: StagedEdits, saved: MetadataProjection) -> bool {
     match s.art {
         .Keep => false
         .RemoveFront => saved.has_front_picture()
-        .SetFront { mime, data, .. } => !front_art_eq(saved.front_picture(), mime, data.view_of())
+        .SetFront { mime, data, .. } => !front_art_eq(saved, mime, data.view_of())
     }
 }
 pub fn StagedEdits.is_effective_noop(s: StagedEdits, saved: MetadataProjection) -> bool { s.modified_field_count(saved) == 0u64 }
 pub fn StagedEdits.modified_field_count(s: StagedEdits, saved: MetadataProjection) -> u64 {
     let count: u64 = if s.is_art_modified(saved) { 1u64 } else { 0u64 }
     if s.fields.is_empty() { return count }
-    let fields = all_fields()
-    for i in 0..fields.len() { if s.is_field_modified(saved, fields[i]) { count += 1u64 } }
+    for f in all_fields() { if s.is_field_modified(saved, f) { count += 1u64 } }
     count
 }
 pub fn StagedEdits.clear(mut s: StagedEdits) { s.fields = Map.new(); s.art = .Keep }
@@ -366,12 +370,7 @@ pub fn Track.display_title(t: Track) -> str {
 pub fn Track.has_title(t: Track) -> bool { !t.staged.effective_first(t.saved, .Title).trim().is_empty() }
 
 pub fn path_filename(path: str) -> str {
-    let last_slash: Option<u64> = .None
-    for i in 0..path.len() {
-        let b = path.byte(i)
-        if b == '/' || b == '\\' { last_slash = .Some(i) }
-    }
-    match last_slash { .Some(idx) if idx + 1u64 < path.len() => path[idx + 1u64..path.len()].clone(), _ => path.clone() }
+    std.path.file_name(path) catch { NotFound { .. } => path.clone() }
 }
 
 pub fn path_parent(path: str) -> str { std.path.parent(path) catch { NotFound { .. } => "." } }

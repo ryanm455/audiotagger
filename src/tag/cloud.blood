@@ -38,7 +38,7 @@ pub layer CloudStatLive: CloudStat needs { std.os.Libc } {
         let raw_size = std.sys.stat_size(st)
         let size = if raw_size > 0i64 { raw_size.to_u64() } else { 0u64 }
         let meta = std.sys.stat_meta(st)
-        let is_dataless = (flags & SF_DATALESS) != 0u32
+        let is_dataless = std.os.target() is .MacOs && (flags & SF_DATALESS) != 0u32
         CloudProbe {
             is_dataless,
             is_sparse_suspect: !is_dataless && blocks == 0i64 && size > 0u64,
@@ -62,8 +62,4 @@ pub layer CloudStatFsFallback: CloudStat needs { std.sys.Fs } {
             revision: FileRevision { dev: st.dev, inode: st.inode, size: st.len, mtime_ns: st.modified.ns, nlink: 1u64 },
         }
     }
-}
-
-priv fn probe_file(path: str) -> CloudProbe needs { CloudStat } fails { std.sys.IoError } {
-    CloudStat.probe(path)?
 }
