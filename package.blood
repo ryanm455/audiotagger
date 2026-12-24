@@ -2,6 +2,21 @@ Package {
     name: "tagger"
     entry: "tagger.main"
     src: "src"
-    ffi: .Some { value: Ffi { symbols: ["lstat"] } }
-    deps: [Dep { name: "fuzzy", source: .Blood }, Dep { name: "image", source: .Blood }, Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }, Dep { name: "ui.app", source: .Blood, allow_ffi: true }, Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }, Dep { name: "ui.inbox", source: .Blood }]
+    ffi: Ffi {
+        symbols: ["lstat", "tagger_os_*"]
+        macos: Link {
+            c_sources: ["src/mac/open_files_mac.m"]
+            c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra"]
+            frameworks: ["AppKit", "Foundation"]
+        }
+        linux: Link {
+            c_sources: ["src/mac/open_files_stub.c"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra"]
+        }
+        windows: Link {
+            c_sources: ["src/mac/open_files_stub.c"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra"]
+        }
+    }
+    deps: [Dep { name: "fuzzy", source: .Blood }, Dep { name: "image", source: .Blood }, Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }, Dep { name: "ui.app", source: .Blood, allow_ffi: true }, Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }]
 }

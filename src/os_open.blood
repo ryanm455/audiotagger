@@ -1,0 +1,32 @@
+namespace tagger
+
+extern service OsOpenSys {
+    fn install_open_handler() = "tagger_os_install_open_handler"
+    fn drain_open_paths(mut buf: [u8]) -> u64 = "tagger_os_drain_open_paths"
+}
+
+pub fn install_os_open_handler() needs { OsOpenSys } {
+    OsOpenSys.install_open_handler()
+}
+
+pub fn drain_os_open_paths() -> Vec<str> needs { OsOpenSys } {
+    let paths: Vec<str> = []
+    let buf = std.bytes.Bytes.zeroed(65_536u64)
+    loop {
+        let n = OsOpenSys.drain_open_paths(mut buf.slice_mut(0u64, 65_536u64))
+        if n == 0u64 { break }
+        let lim = if n <= 65_536u64 { n } else { 65_536u64 }
+        let view = buf.view_of()
+        let start: u64 = 0u64
+        for i in 0..lim {
+            if view[i] == 0u8 {
+                if i > start {
+                    paths.push(std.text.from_utf8_lossy(view[start..i]))
+                }
+                start = i + 1u64
+            }
+        }
+        if lim < 65_536u64 { break }
+    }
+    move paths
+}

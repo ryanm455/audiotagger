@@ -287,6 +287,7 @@ priv fn draw_track_table(s: AppState, p: Palette, mut v: ui.View<Msg>) {
             match ev.kind {
                 .Wheel { dy, .. } => .Send(.ScrollTable { dy })
                 .Down { button: .Left, clicks } => .Send(.ClickTableAt { y: ev.y, cmd: ev.mods.cmd || ev.mods.ctrl, shift: ev.mods.shift, double_click: clicks >= 2u32 })
+                .Down { button: .Right, .. } => .Send(.RightClickTableAt { wx: ev.rect.x + ev.x, wy: ev.rect.y + ev.y, y: ev.y })
                 _ => .Pass
             }
         }
@@ -936,6 +937,44 @@ priv fn draw_compact_inspector(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     v.scroll("ci_sc", ui.Box.fill()) { mut v => draw_inspector_content(s, p, mut v) }
 }
 
+priv fn draw_ctx_item(key: str, label: str, trailing: str, danger: bool, p: Palette, move msg: Msg, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(if danger { p.danger_soft } else { p.hover }), radius: 6.0, pad: ui.Insets.xy(8.0, 0.0) })
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, gap: 8.0, align: .Center, justify: .SpaceBetween, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.text("l", label, text_st(mut v, if danger { p.danger } else { p.text }, font_label()))
+        if !trailing.is_empty() { v.text("r", trailing, text_st(mut v, p.quiet, font_caption())) }
+    }
+}
+
+priv fn draw_row_context_menu(s: AppState, rm: RowContextMenu, p: Palette, mut v: ui.View<Msg>) {
+    let .Some(idx) = s.ws.find_index(rm.track_id) else { return }
+    let t = s.ws.tracks[idx]
+    let elig = s.ws.selection_eligibility()
+    let can_edit = elig.can_edit_all()
+    let menu_w: f32 = 232.0
+    let left = std.num.clamp(rm.x, 12.0, std.num.max(12.0, s.viewport_w - menu_w - 12.0))
+    let top = std.num.clamp(rm.y, 12.0, std.num.max(12.0, s.viewport_h - 220.0))
+    draw_anchored_popover("row_ctx_menu", p, ui.Insets { left, top, right: 12.0, bottom: 12.0 }, false, menu_w, .CloseRowMenu, mut v) { mut v =>
+        draw_ctx_item("rc_rev_os", platform_metrics().reveal_label, "", false, p, .RevealInFinder { path: t.path.clone() }, mut v)
+        if t.is_cloud_only() {
+            draw_ctx_item("rc_dl", "Download & Load", "", false, p, .DownloadCloudTrack { track_id: rm.track_id }, mut v)
+        }
+        if can_edit {
+            ui.kit.divider_h(mut v, "rc_d1", p.theme)
+            draw_ctx_item("rc_num", "Auto-number (1/N)", "${elig.total}", false, p, .ExecutePaletteCmd { id: .AutoNumber }, mut v)
+            draw_ctx_item("rc_trim", "Trim Whitespace", "", false, p, .ExecutePaletteCmd { id: .TrimWhitespace }, mut v)
+            draw_ctx_item("rc_tc", "Title Case Titles", "", false, p, .ExecutePaletteCmd { id: .TitleCaseTitle }, mut v)
+        } else if elig.editable > 0u64 {
+            ui.kit.divider_h(mut v, "rc_d1", p.theme)
+            draw_ctx_item("rc_nar", "Select Editable Only", "${elig.editable}", false, p, .NarrowToEditable, mut v)
+        }
+        if t.is_modified() {
+            ui.kit.divider_h(mut v, "rc_d2", p.theme)
+            draw_ctx_item("rc_undo", "Revert Track Edits", "", true, p, .RevertTrack { track_id: rm.track_id }, mut v)
+        }
+    }
+}
+
 priv fn draw_overlays(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     let pm = platform_metrics()
     let mod_n = s.ws.modified_track_count()
@@ -947,6 +986,7 @@ priv fn draw_overlays(s: AppState, p: Palette, mut v: ui.View<Msg>) {
     if s.actions_open {
         draw_anchored_popover("actions_pop", p, ui.Insets { left: 12.0, top: pm.pop_top, right: if mod_n > 0u64 { 200.0 } else { 98.0 }, bottom: 12.0 }, true, 258.0, .ToggleActionsPopover, mut v) { mut v => draw_actions_popover_body(s, p, mut v) }
     }
+    if s.row_menu is .Some(rm) { draw_row_context_menu(s, rm, p, mut v) }
     if s.diff_open { draw_diff_drawer(s, p, mut v) }
     if s.palette_open { draw_command_palette(s, p, mut v) }
     if s.art_lightbox_open { draw_art_lightbox(s, p, mut v) }

@@ -1,5 +1,7 @@
 .blood/
 tagger
+Audio Tagger.app/
+dist/
 .DS_Store
 *.tmp
 .tagger.tmp.*

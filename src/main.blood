@@ -6,7 +6,8 @@ priv enum WinId {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, tagger.tag.CloudStatLive, ui.WindowHost, ui.desktop.Host.Live } {
+    provide { std.sys.Host, std.os.Libc, tagger.OsOpenSys, tagger.tag.CloudStatLive, ui.WindowHost, ui.desktop.Host.Live } {
+        install_os_open_handler()
         let state = tagger.app.AppState.new()
 
         let cli_args = std.os.args()
@@ -24,6 +25,16 @@ pub fn main() -> u8 {
         let last_drag_cursor: bool = false
 
         while !state.should_quit {
+            let os_paths = drain_os_open_paths()
+            if !os_paths.is_empty() {
+                state.commit_active_draft()
+                let added = state.ws.open_paths(os_paths)
+                if added > 0u64 {
+                    state.refresh_after_ws()
+                    runner.invalidate(WinId.Main)
+                }
+            }
+
             let mod_n = state.ws.modified_track_count()
             if mod_n.to_i64() != last_badge {
                 last_badge = mod_n.to_i64()

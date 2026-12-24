@@ -42,6 +42,9 @@ pub struct PendingArtConfirm {
 
 pub struct ToastNotice { pub id: u64, pub text: str, pub tone: ui.kit.ToastTone }
 
+@derive(Copy, Eq)
+pub struct RowContextMenu { pub x: f32, pub y: f32, pub track_id: u64 }
+
 pub enum Msg {
     ViewportChanged { w: f32, h: f32 }
     OpenRequested, OpenPaths { paths: Vec<str> }, DownloadCloudTrack { track_id: u64 }
@@ -52,6 +55,7 @@ pub enum Msg {
     ToggleColumn { col: ExtraCol }, ToggleSort { col: tagger.ops.SortCol }
     SelectRow { track_id: u64, cmd: bool, shift: bool, double_click: bool }
     ClickTableAt { y: f32, cmd: bool, shift: bool, double_click: bool }
+    RightClickTableAt { wx: f32, wy: f32, y: f32 }, CloseRowMenu
     SelectAllVisible, MoveFocus { delta: i64, extend: bool }, NarrowToEditable
     ScrollTable { dy: f32 }, WakeThumbs { seq: u64 }, SplitterDrag { ev: ui.DragEvent }
     ToggleInspector, SelectTab { idx: u64 }
@@ -118,6 +122,7 @@ pub struct AppState {
 
     pub filter_open: bool = false
     pub actions_open: bool = false
+    pub row_menu: Option<RowContextMenu> = .None
     pub diff_open: bool = false
     pub confirm_revert_all: bool = false
     pub palette_open: bool = false
@@ -471,7 +476,7 @@ priv fn AppState.toggle_motion(mut s: AppState) { s.motion = if s.motion is .Ful
 
 priv fn AppState.has_overlay(s: AppState) -> bool {
     s.art_lightbox_open || s.pending_art_confirm.is_some() || s.active_preview.is_some()
-        || s.close_prompt_open || s.failures_open || s.palette_open || s.diff_open || s.filter_open || s.actions_open
+        || s.close_prompt_open || s.failures_open || s.palette_open || s.diff_open || s.filter_open || s.actions_open || s.row_menu.is_some()
 }
 
 priv fn AppState.save_and_record(mut s: AppState) -> (u64, u64) needs { std.sys.Fs, tagger.tag.CloudStat } {
@@ -491,7 +496,7 @@ priv fn AppState.open_paths_and_focus(mut s: AppState, mut cmds: ui.Cmds<Msg>, p
 }
 
 priv fn AppState.select_row(mut s: AppState, mut cmds: ui.Cmds<Msg>, track_id: u64, cmd: bool, shift: bool, double_click: bool) {
-    s.commit_active_draft(); s.filter_open = false; s.actions_open = false
+    s.commit_active_draft(); s.filter_open = false; s.actions_open = false; s.row_menu = .None
     if cmd { s.ws.toggle_select(track_id) } else if shift { s.ws.select_range_to(track_id) } else { s.ws.select_single(track_id) }
     s.show_images_list = false; s.expand_artists = false; s.sync_inspector_fields()
     if double_click && !cmd && !shift { s.tab = .Basic; s.inspector_collapsed = false; cmds.focus(title_input_key(s.is_compact())) }
@@ -518,6 +523,7 @@ pub fn reduce(
         }
         .OpenPaths { paths } => { s.commit_active_draft(); s.open_paths_and_focus(mut cmds, paths) }
         .DownloadCloudTrack { track_id } => {
+            s.row_menu = .None
             if s.ws.download_and_load(track_id) { s.refresh_after_ws(); s.push_toast(mut cmds, "Downloaded and loaded cloud track", .Success) }
             else { s.push_toast(mut cmds, "File is still unavailable locally", .Warning) }
         }
@@ -546,6 +552,7 @@ pub fn reduce(
             else if s.failures_open { s.failures_open = false }
             else if s.palette_open { s.palette_open = false }
             else if s.diff_open { s.diff_open = false; s.confirm_revert_all = false }
+            else if s.row_menu.is_some() { s.row_menu = .None }
             else if s.filter_open { s.filter_open = false }
             else if s.actions_open { s.actions_open = false }
             else if s.draft_dirty { s.sync_inspector_fields() }
@@ -564,7 +571,7 @@ pub fn reduce(
             if s.palette_idx < list.len() && list[s.palette_idx].enabled { cmds.send(.ExecutePaletteCmd { id: list[s.palette_idx].id }) }
         }
         .ExecutePaletteCmd { id } => {
-            s.palette_open = false; s.actions_open = false
+            s.palette_open = false; s.actions_open = false; s.row_menu = .None
             match id {
                 .AutoNumber => s.open_preview(mut cmds, s.ws.preview_auto_number(1u64, true), "No track numbers would change")
                 .TrimWhitespace => s.open_preview(mut cmds, s.ws.preview_trim(), "Selected fields have no extra whitespace")
@@ -590,6 +597,7 @@ pub fn reduce(
         .ToggleSort { col } => { s.commit_active_draft(); s.ws.toggle_sort(col); s.rebuild_vlist() }
         .SelectRow { track_id, cmd, shift, double_click } => s.select_row(mut cmds, track_id, cmd, shift, double_click)
         .ClickTableAt { y, cmd, shift, double_click } => {
+            s.row_menu = .None
             if !std.f32.is_finite(y) || y < 0.0 { return }
             let row_u = ui.engine.units(TABLE_ROW_H)
             let abs_u = s.vlist.offset() + ui.engine.units(y)
@@ -598,10 +606,28 @@ pub fn reduce(
                 if row_i < s.ws.visible_ids.len() { s.select_row(mut cmds, s.ws.visible_ids[row_i], cmd, shift, double_click) }
             }
         }
-        .SelectAllVisible => { s.commit_active_draft(); s.ws.select_all_visible(); s.sync_inspector_fields() }
-        .MoveFocus { delta, extend } => { s.commit_active_draft(); s.ws.move_focus(delta, extend); s.ensure_focus_visible(); s.sync_inspector_fields() }
-        .NarrowToEditable => { s.commit_active_draft(); s.ws.narrow_to_editable(); s.sync_inspector_fields() }
+        .RightClickTableAt { wx, wy, y } => {
+            s.filter_open = false; s.actions_open = false
+            if !std.f32.is_finite(y) || y < 0.0 { s.row_menu = .None; return }
+            let row_u = ui.engine.units(TABLE_ROW_H)
+            let abs_u = s.vlist.offset() + ui.engine.units(y)
+            if abs_u >= 0i64 && row_u > 0i64 {
+                let row_i = (abs_u / row_u).to_u64()
+                if row_i < s.ws.visible_ids.len() {
+                    let tid = s.ws.visible_ids[row_i]
+                    if !s.ws.is_selected(tid) { s.select_row(mut cmds, tid, false, false, false) }
+                    s.row_menu = .Some(RowContextMenu { x: wx, y: wy, track_id: tid })
+                    return
+                }
+            }
+            s.row_menu = .None
+        }
+        .CloseRowMenu => s.row_menu = .None
+        .SelectAllVisible => { s.commit_active_draft(); s.row_menu = .None; s.ws.select_all_visible(); s.sync_inspector_fields() }
+        .MoveFocus { delta, extend } => { s.commit_active_draft(); s.row_menu = .None; s.ws.move_focus(delta, extend); s.ensure_focus_visible(); s.sync_inspector_fields() }
+        .NarrowToEditable => { s.commit_active_draft(); s.row_menu = .None; s.ws.narrow_to_editable(); s.sync_inspector_fields() }
         .ScrollTable { dy } => {
+            s.row_menu = .None
             if !std.f32.is_finite(dy) || dy == 0.0 { return }
             let _ = s.vlist.scroll_by(dy); s.scroll_cooldown = 2u8; s.thumb_wake_seq += 1u64
             s.schedule_thumb_wake(mut cmds, 120i64)
@@ -749,8 +775,8 @@ pub fn reduce(
             }
         }
         .CancelLargeArt => s.pending_art_confirm = .None
-        .OpenDiffDrawer => { s.commit_active_draft(); s.filter_open = false; s.actions_open = false; s.confirm_revert_all = false; s.diff_open = true }
-        .RevertTrack { track_id } => { if s.ws.revert_tracks([track_id]) { s.refresh_after_ws() } }
+        .OpenDiffDrawer => { s.commit_active_draft(); s.filter_open = false; s.actions_open = false; s.row_menu = .None; s.confirm_revert_all = false; s.diff_open = true }
+        .RevertTrack { track_id } => { s.row_menu = .None; if s.ws.revert_tracks([track_id]) { s.refresh_after_ws() } }
         .RevertTrackField { track_id, field } => { if s.ws.revert_field([track_id], field) { s.refresh_after_ws() } }
         .RevertTrackArt { track_id } => {
             if s.ws.find_index(track_id) is .Some(idx) {
@@ -790,6 +816,7 @@ pub fn reduce(
             }
         }
         .RevealInFinder { path } => {
+            s.row_menu = .None
             if (try ui.desktop.reveal_file(path)) is .Err(_) { s.push_toast(mut cmds, "Could not open in ${platform_metrics().file_manager}", .Error) }
         }
         .ToggleTheme => s.toggle_theme()

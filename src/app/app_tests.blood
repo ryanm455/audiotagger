@@ -607,3 +607,33 @@ test "app: rapid multi-wheel Scene input never cuts out, post-scroll click hits 
         assert s.vlist.offset() > 0i64
     }
 }
+
+test "app: right-click track context menu selects row, passes layout lint, and closes cleanly" {
+    provide { std.sys.MemFs, tagger.tag.CloudStatFsFallback, ui.desktop.Host.Memory } {
+        std.sys.Fs.make_dir_all("/album")?
+        std.sys.Fs.write("/album/01.flac", make_test_flac_bytes("One", "Artist"))?
+        std.sys.Fs.write("/album/02.flac", make_test_flac_bytes("Two", "Artist"))?
+
+        let s = AppState.new()
+        let cmds = ui.Cmds.new<Msg>()
+        reduce(mut s, .OpenPaths { paths: ["/album"] }, mut cmds)
+        assert s.ws.selected_ids.len() == 1u64
+        assert s.ws.selected_ids[0] == s.ws.visible_ids[0]
+
+        // Right-click row 1 (y = 50pt > 38pt row 0) -> selects row 1 and opens context menu
+        reduce(mut s, .RightClickTableAt { wx: 220.0, wy: 140.0, y: 50.0 }, mut cmds)
+        assert s.ws.selected_ids.len() == 1u64
+        assert s.ws.selected_ids[0] == s.ws.visible_ids[1]
+        assert s.row_menu.is_some()
+
+        let scene = ui.Scene.open<Msg>(4096u64, 1180.0, 760.0)
+        let shell = ui.FakeShell {}
+        let text = ui.OutlineText {}
+        let _ = scene.step_outline_with(s, mut shell, text, draw)
+        let f_ctx = ui.lint_layout(scene, ui.LayoutLintConfig { theme: .Dark })
+        assert f_ctx.is_empty()
+
+        reduce(mut s, .CloseOverlays, mut cmds)
+        assert s.row_menu.is_none()
+    }
+}

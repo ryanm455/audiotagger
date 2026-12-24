@@ -2,6 +2,8 @@ export PATH := $(HOME)/.blood/bin:$(PATH)
 BLOOD ?= $(if $(shell command -v blood 2>/dev/null),blood,$(HOME)/.blood/bin/blood)
 ENTRY := tagger.main
 OUT   := ./tagger
+APP   := Audio Tagger.app
+VER   := 1.0.0
 OS    := $(shell uname -s)
 
 define finalize_bin
@@ -10,7 +12,7 @@ define finalize_bin
 	@ls -lh $(OUT)
 endef
 
-.PHONY: build fast tiny dev check test lint verify run clean
+.PHONY: build fast tiny dev app install-app release check test lint verify run clean
 
 # Balanced build: near-full speed (keeps vectorization) + LTO size savings
 build:
@@ -32,6 +34,25 @@ dev:
 	$(BLOOD) build $(ENTRY) --dev -o $(OUT)
 	@ls -lh $(OUT)
 
+# Build native macOS .app bundle with Info.plist (Finder "Open With" support) & AppIcon.icns
+app: build
+	@chmod +x scripts/make_app_bundle.sh
+	@VERSION=$(VER) sh scripts/make_app_bundle.sh "$(OUT)" "$(APP)"
+
+# Install into /Applications and register with LaunchServices for Finder "Open With"
+install-app: app
+	@rm -rf "/Applications/$(APP)"
+	@cp -R "$(APP)" "/Applications/$(APP)"
+	@/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "/Applications/$(APP)"
+	@echo "ok: installed /Applications/$(APP) (ready in Finder Open With)"
+
+# Build distributable release archive in dist/
+release: verify app
+	@mkdir -p dist
+	@rm -f "dist/AudioTagger-v$(VER)-macos-arm64.zip"
+	@ditto -c -k --sequesterRsrc --keepParent "$(APP)" "dist/AudioTagger-v$(VER)-macos-arm64.zip"
+	@ls -lh "dist/AudioTagger-v$(VER)-macos-arm64.zip"
+
 check:
 	$(BLOOD) check
 
@@ -47,4 +68,4 @@ run: build
 	$(OUT)
 
 clean:
-	rm -f $(OUT)
+	rm -rf "$(OUT)" "$(APP)" dist
