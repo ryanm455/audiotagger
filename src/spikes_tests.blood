@@ -56,9 +56,7 @@ test "spike 2: headless Blood UI frame with VList and ui.kit renders cleanly" {
 
 test "spike 3: fuzzy matcher and ui.desktop memory host work" {
     let m = fuzzy.Matcher.new(.Insensitive)
-    let n = std.bytes.of_str("night")
-    let h = std.bytes.of_str("Night Train (Live)")
-    let sc = m.score_only(n.view_of(), h.view_of())
+    let sc = m.score_only("night", "Night Train (Live)")
     assert sc.is_some()
 
     provide { ui.desktop.Host.Memory } {

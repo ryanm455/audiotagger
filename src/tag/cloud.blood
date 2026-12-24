@@ -7,43 +7,25 @@ priv const S_IFLNK: u16 = 0xA000u16
 
 @derive(Eq)
 pub struct CloudProbe {
-    pub is_dataless: bool = false
-    pub is_sparse_suspect: bool = false
-    pub is_symlink: bool = false
-    pub nlink: u64 = 1u64
-    pub size: u64 = 0u64
-    pub blocks: i64 = 0i64
-    pub flags: u32 = 0u32
-    pub mode: u16 = 0u16
+    pub is_dataless: bool = false, pub is_sparse_suspect: bool = false, pub is_symlink: bool = false
+    pub nlink: u64 = 1, pub size: u64 = 0, pub blocks: i64 = 0, pub flags: u32 = 0, pub mode: u16 = 0
     pub revision: FileRevision = FileRevision {}
 }
 
-pub fn CloudProbe.should_withhold_read(p: CloudProbe) -> bool {
-    p.is_dataless || p.is_sparse_suspect
-}
+pub fn CloudProbe.should_withhold_read(p: CloudProbe) -> bool { p.is_dataless || p.is_sparse_suspect }
 
-pub service CloudStat {
-    fn probe(path: str) -> CloudProbe fails { std.sys.IoError }
-}
+pub service CloudStat { fn probe(path: str) -> CloudProbe fails { std.sys.IoError } }
 
 pub layer CloudStatLive: CloudStat needs { std.os.Libc } {
     fn probe(path: str) -> CloudProbe fails { std.sys.IoError } {
-        let st = std.os.lstat(path) catch {
-            std.os.Errno { .. } => fail std.sys.IoError { kind: .NotFound, path: path.clone() }
-        }
-        let flags = std.sys.stat_flags(st)
-        let blocks = std.sys.stat_blocks(st)
-        let nlink = std.sys.stat_nlink(st)
-        let mode = std.sys.stat_mode(st)
-        let raw_size = std.sys.stat_size(st)
-        let size = if raw_size > 0i64 { raw_size.to_u64() } else { 0u64 }
+        let st = std.os.lstat(path) catch { std.os.Errno { .. } => fail std.sys.IoError { kind: .NotFound, path: path.clone() } }
+        let (flags, blocks, nlink, mode, raw_size) = (std.sys.stat_flags(st), std.sys.stat_blocks(st), std.sys.stat_nlink(st), std.sys.stat_mode(st), std.sys.stat_size(st))
+        let size = if raw_size > 0 { raw_size.to_u64() } else { 0 }
         let meta = std.sys.stat_meta(st)
-        let is_dataless = (flags & SF_DATALESS) != 0u32
+        let is_dataless = std.os.target() is .MacOs && (flags & SF_DATALESS) != 0u32
         CloudProbe {
-            is_dataless,
-            is_sparse_suspect: !is_dataless && blocks == 0i64 && size > 0u64,
-            is_symlink: (mode & S_IFMT) == S_IFLNK,
-            nlink, size, blocks, flags, mode,
+            is_dataless, is_sparse_suspect: !is_dataless && blocks == 0 && size > 0,
+            is_symlink: (mode & S_IFMT) == S_IFLNK, nlink, size, blocks, flags, mode,
             revision: FileRevision { dev: meta.dev, inode: meta.inode, size: meta.len, mtime_ns: meta.modified.ns, nlink },
         }
     }
@@ -54,16 +36,9 @@ pub layer CloudStatFsFallback: CloudStat needs { std.sys.Fs } {
     fn probe(path: str) -> CloudProbe fails { std.sys.IoError } {
         let st = std.sys.Fs.stat(path)?
         CloudProbe {
-            is_symlink: st.kind == .Symlink,
-            nlink: 1u64,
-            size: st.len,
-            blocks: if st.len > 0u64 { 8i64 } else { 0i64 },
-            mode: st.mode,
-            revision: FileRevision { dev: st.dev, inode: st.inode, size: st.len, mtime_ns: st.modified.ns, nlink: 1u64 },
+            is_symlink: st.kind == .Symlink, nlink: 1, size: st.len,
+            blocks: if st.len > 0 { 8 } else { 0 }, mode: st.mode,
+            revision: FileRevision { dev: st.dev, inode: st.inode, size: st.len, mtime_ns: st.modified.ns, nlink: 1 },
         }
     }
-}
-
-priv fn probe_file(path: str) -> CloudProbe needs { CloudStat } fails { std.sys.IoError } {
-    CloudStat.probe(path)?
 }

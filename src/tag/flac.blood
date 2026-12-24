@@ -1,119 +1,93 @@
 namespace tagger.tag
 
-pub enum TagError {
-    Malformed { detail: str }
-    Unsupported { detail: str }
-}
+pub enum TagError { Malformed { detail: str }, Unsupported { detail: str } }
 
 priv struct FlacBlock { block_type: u8, body: Vec<u8> }
 priv struct VorbisEntry { raw_key: str, upper_key: str, value: str }
 
-priv fn is_flac_magic(b: [u8]) -> bool {
-    b.len >= 4u64 && b[0] == 'f' && b[1] == 'L' && b[2] == 'a' && b[3] == 'C'
-}
+priv fn is_flac_magic(b: [u8]) -> bool { std.bytes.starts_with(b, b"fLaC") }
 
 priv fn parse_flac_blocks(data: [u8]) -> (Vec<FlacBlock>, u64) fails { TagError } {
     if !is_flac_magic(data) { fail .Malformed { detail: "Missing fLaC stream marker" } }
     let blocks: Vec<FlacBlock> = []
-    let pos: u64 = 4u64
-    let done = false
+    let (pos, done): (u64, bool) = (4, false)
     while !done {
-        if pos + 4u64 > data.len { fail .Malformed { detail: "Truncated FLAC metadata block header" } }
+        if pos + 4 > data.len { fail .Malformed { detail: "Truncated FLAC metadata block header" } }
         let hdr = data[pos]
-        let blen = std.bytes.load_u24_be(data, pos + 1u64).to_u64()
-        pos += 4u64
+        let blen = std.bytes.load_u24_be(data, pos + 1).to_u64()
+        pos += 4
         if blen > data.len - pos { fail .Malformed { detail: "Truncated FLAC metadata block body" } }
-        blocks.push(FlacBlock { block_type: hdr & 0x7Fu8, body: slice_to_vec(data, pos, pos + blen) })
+        blocks.push(FlacBlock { block_type: hdr & 0x7Fu8, body: data[pos..pos + blen].to_vec() })
         pos += blen
-        if (hdr & 0x80u8) != 0u8 { done = true }
+        done = (hdr & 0x80u8) != 0u8
     }
     (move blocks, pos)
 }
 
 priv fn parse_vorbis_comment_block(body: [u8]) -> (str, Vec<VorbisEntry>) fails { TagError } {
-    if body.len < 8u64 { fail .Malformed { detail: "Truncated VORBIS_COMMENT block" } }
-    let vlen = std.bytes.load_u32_le(body, 0u64).to_u64()
-    if vlen > body.len - 8u64 { fail .Malformed { detail: "Invalid VORBIS_COMMENT vendor length" } }
-    let vendor = bytes_to_str(body, 4u64, 4u64 + vlen)
-    let count = std.bytes.load_u32_le(body, 4u64 + vlen).to_u64()
-    let pos = 8u64 + vlen
+    let r = std.bytes.Reader.new(body)
+    let .Some(vlen) = r.u32_le() else { fail .Malformed { detail: "Truncated VORBIS_COMMENT block" } }
+    let .Some(vb) = r.take(vlen.to_u64()) else { fail .Malformed { detail: "Invalid VORBIS_COMMENT vendor length" } }
+    let vendor = std.text.from_utf8_lossy(vb)
+    let .Some(count) = r.u32_le() else { fail .Malformed { detail: "Truncated VORBIS_COMMENT block" } }
     let entries: Vec<VorbisEntry> = []
-    for _i in 0..count {
-        if pos + 4u64 > body.len { fail .Malformed { detail: "Truncated VORBIS_COMMENT entry length" } }
-        let elen = std.bytes.load_u32_le(body, pos).to_u64()
-        pos += 4u64
-        if elen > body.len - pos { fail .Malformed { detail: "Truncated VORBIS_COMMENT entry data" } }
-        let item = bytes_to_str(body, pos, pos + elen)
-        pos += elen
-        if (try item.find("=")) is .Ok(eq_idx) {
-            let rk = item[0..eq_idx].clone()
-            entries.push(VorbisEntry { upper_key: ascii_upper(rk), raw_key: move rk, value: item[eq_idx + 1u64..item.len()].clone() })
+    for _i in 0..count.to_u64() {
+        let .Some(elen) = r.u32_le() else { fail .Malformed { detail: "Truncated VORBIS_COMMENT entry length" } }
+        let .Some(eb) = r.take(elen.to_u64()) else { fail .Malformed { detail: "Truncated VORBIS_COMMENT entry data" } }
+        let item = std.text.from_utf8_lossy(eb)
+        if (try std.text.split_once(item, "=")) is .Ok(p) {
+            entries.push(VorbisEntry { upper_key: std.text.ascii_upper_str(p.before), raw_key: move p.before, value: move p.after })
         }
     }
     (move vendor, move entries)
 }
 
 priv fn encode_vorbis_comment_block(vendor: str, entries: Vec<VorbisEntry>) -> Vec<u8> {
-    let out = std.bytes.Bytes.with_capacity(256u64)
-    let vb = std.bytes.of_str(vendor)
-    out.push_u32_le(vb.len().to_u32())
-    out.push_bytes(vb.view_of())
+    let out = std.bytes.Bytes.with_capacity(256)
+    out.push_u32_le(vendor.len().to_u32())
+    out.push_str(vendor)
     out.push_u32_le(entries.len().to_u32())
-    for i in 0..entries.len() {
-        let lb = std.bytes.of_str("${entries[i].raw_key}=${entries[i].value}")
-        out.push_u32_le(lb.len().to_u32())
-        out.push_bytes(lb.view_of())
+    for e in entries {
+        out.push_u32_le((e.raw_key.len() + 1 + e.value.len()).to_u32())
+        out.push_str(e.raw_key)
+        out.push_byte('=')
+        out.push_str(e.value)
     }
     out.into_vec()
 }
 
 priv fn parse_flac_picture_block(body: [u8]) -> Picture fails { TagError } {
-    if body.len < 32u64 { fail .Malformed { detail: "Truncated FLAC PICTURE block" } }
-    let pic_type = std.bytes.load_u32_be(body, 0u64)
-    let mime_len = std.bytes.load_u32_be(body, 4u64).to_u64()
-    let pos: u64 = 8u64
-    if mime_len > body.len - pos || body.len - pos - mime_len < 4u64 {
-        fail .Malformed { detail: "Invalid FLAC PICTURE mime length" }
-    }
-    let mime = bytes_to_str(body, pos, pos + mime_len)
-    pos += mime_len
-    let desc_len = std.bytes.load_u32_be(body, pos).to_u64()
-    pos += 4u64
-    if desc_len > body.len - pos || body.len - pos - desc_len < 20u64 {
-        fail .Malformed { detail: "Invalid FLAC PICTURE description length" }
-    }
-    let description = bytes_to_str(body, pos, pos + desc_len)
-    pos += desc_len
-    let width = std.bytes.load_u32_be(body, pos)
-    let height = std.bytes.load_u32_be(body, pos + 4u64)
-    let data_len = std.bytes.load_u32_be(body, pos + 16u64).to_u64()
-    pos += 20u64
-    if data_len > body.len - pos { fail .Malformed { detail: "Truncated FLAC PICTURE payload" } }
-    let data = slice_to_vec(body, pos, pos + data_len)
-    if width == 0u32 || height == 0u32 {
+    let r = std.bytes.Reader.new(body)
+    let .Some(pic_type) = r.u32_be() else { fail .Malformed { detail: "Truncated FLAC PICTURE block" } }
+    let .Some(mime_len) = r.u32_be() else { fail .Malformed { detail: "Truncated FLAC PICTURE block" } }
+    let .Some(mb) = r.take(mime_len.to_u64()) else { fail .Malformed { detail: "Invalid FLAC PICTURE mime length" } }
+    let mime = std.text.from_utf8_lossy(mb)
+    let .Some(desc_len) = r.u32_be() else { fail .Malformed { detail: "Invalid FLAC PICTURE description length" } }
+    let .Some(db) = r.take(desc_len.to_u64()) else { fail .Malformed { detail: "Invalid FLAC PICTURE description length" } }
+    let description = std.text.from_utf8_lossy(db)
+    let .Some(width) = r.u32_be() else { fail .Malformed { detail: "Truncated FLAC PICTURE header" } }
+    let .Some(height) = r.u32_be() else { fail .Malformed { detail: "Truncated FLAC PICTURE header" } }
+    let _ = r.skip(8) ?? fail .Malformed { detail: "Truncated FLAC PICTURE header" }
+    let .Some(data_len) = r.u32_be() else { fail .Malformed { detail: "Truncated FLAC PICTURE header" } }
+    let .Some(img) = r.take(data_len.to_u64()) else { fail .Malformed { detail: "Truncated FLAC PICTURE payload" } }
+    let data = img.to_vec()
+    if width == 0 || height == 0 || mime.is_empty() {
         let dims = probe_picture_dims(data.view_of())
-        width = dims.0
-        height = dims.1
+        if width == 0 { width = dims.0 }
+        if height == 0 { height = dims.1 }
+        if mime.is_empty() { mime = dims.2 ?? "image/jpeg" }
     }
-    let role_code = if pic_type <= 255u32 { pic_type.to_u8() } else { 0u8 }
-    Picture { role: picture_role_from_code(role_code), mime: move mime, description: move description, data: move data, width, height }
+    Picture { role: picture_role_from_code(if pic_type <= 255 { pic_type.to_u8() } else { 0u8 }), mime: move mime, description: move description, data: move data, width, height }
 }
 
 priv fn encode_flac_picture_block(role: PictureRole, mime: str, desc: str, data: [u8], width: u32, height: u32) -> Vec<u8> {
-    let out = std.bytes.Bytes.with_capacity(64u64 + data.len)
+    let out = std.bytes.Bytes.with_capacity(64 + mime.len() + desc.len() + data.len)
     out.push_u32_be(picture_role_code(role).to_u32())
-    let mb = std.bytes.of_str(mime)
-    out.push_u32_be(mb.len().to_u32())
-    out.push_bytes(mb.view_of())
-    let db = std.bytes.of_str(desc)
-    out.push_u32_be(db.len().to_u32())
-    out.push_bytes(db.view_of())
-    out.push_u32_be(width)
-    out.push_u32_be(height)
-    out.push_u32_be(24u32)
-    out.push_u32_be(0u32)
-    out.push_u32_be(data.len.to_u32())
-    out.push_bytes(data)
+    out.push_u32_be(mime.len().to_u32()); out.push_str(mime)
+    out.push_u32_be(desc.len().to_u32()); out.push_str(desc)
+    out.push_u32_be(width); out.push_u32_be(height)
+    out.push_u32_be(24); out.push_u32_be(0)
+    out.push_u32_be(data.len.to_u32()); out.push_bytes(data)
     out.into_vec()
 }
 
@@ -141,43 +115,41 @@ priv fn default_vorbis_key(f: FieldId) -> str {
 
 priv fn parse_streaminfo_tech(body: [u8], file_size: u64) -> TechInfo {
     let t = TechInfo { format_label: "FLAC", tag_version: "Vorbis Comment", file_size }
-    if body.len < 18u64 { return t }
-    let b12 = body[12].to_u64()
-    let b13 = body[13].to_u64()
-    let sr = (body[10].to_u64() << 12u64) | (body[11].to_u64() << 4u64) | (b12 >> 4u64)
-    let total_samples = ((b13 & 0xFu64) << 32u64) | std.bytes.load_u32_be(body, 14u64).to_u64()
+    if body.len < 18 { return t }
+    let (b12, b13) = (body[12].to_u64(), body[13].to_u64())
+    let sr = (body[10].to_u64() << 12) | (body[11].to_u64() << 4) | (b12 >> 4)
+    let total_samples = ((b13 & 0xFu64) << 32) | std.bytes.load_u32_be(body, 14).to_u64()
     t.sample_rate_hz = sr.to_u32()
-    t.channels = (((b12 >> 1u64) & 0x7u64) + 1u64).to_u8()
-    t.bits_per_sample = ((((b12 & 1u64) << 4u64) | (b13 >> 4u64)) + 1u64).to_u16()
-    if sr > 0u64 && total_samples > 0u64 {
-        t.duration_ms = (total_samples * 1000u64) / sr
-        if t.duration_ms > 0u64 { t.bitrate_kbps = ((file_size * 8u64) / t.duration_ms).to_u32() }
+    t.channels = (((b12 >> 1) & 7) + 1).to_u8()
+    t.bits_per_sample = ((((b12 & 1) << 4) | (b13 >> 4)) + 1).to_u16()
+    if sr > 0 && total_samples > 0 {
+        t.duration_ms = (total_samples * 1000) / sr
+        if t.duration_ms > 0 { t.bitrate_kbps = ((file_size * 8) / t.duration_ms).to_u32() }
     }
     t
 }
 
 priv fn apply_flac_block(mut proj: MetadataProjection, bt: u8, body: [u8], blen: u64, file_size: u64) fails { TagError } {
-    if bt == 0u8 {
+    if bt == 0 {
         proj.tech = parse_streaminfo_tech(body, file_size)
-    } else if bt == 4u8 {
+    } else if bt == 4 {
         let vc = parse_vorbis_comment_block(body)?
         proj.raw_records.push(RawRecord { kind: "VORBIS_COMMENT", key: "vendor", preview: vc.0, preserved: true })
-        for j in 0..vc.1.len() {
-            let e = vc.1[j].clone()
+        for e in vc.1 {
             match vorbis_key_to_field(e.upper_key) {
                 .Some(.Track) => push_pair_field(mut proj, .Track, .TrackTotal, e.value, true)
                 .Some(.Disc) => push_pair_field(mut proj, .Disc, .DiscTotal, e.value, true)
                 .Some(fid) => proj.push_value(fid, e.value.clone())
                 .None => ()
             }
-            proj.raw_records.push(RawRecord { kind: "VORBIS", key: e.raw_key, preview: e.value, preserved: true })
+            proj.raw_records.push(RawRecord { kind: "VORBIS", key: e.raw_key.clone(), preview: e.value.clone(), preserved: true })
         }
-    } else if bt == 6u8 {
+    } else if bt == 6 {
         let pic = parse_flac_picture_block(body)?
         proj.raw_records.push(RawRecord { kind: "PICTURE", key: picture_role_label(pic.role), preview: format_pic_preview(pic), preserved: true })
         proj.pictures.push(move pic)
-    } else if bt == 2u8 || bt == 3u8 || bt == 5u8 {
-        let name = if bt == 2u8 { "APPLICATION" } else if bt == 3u8 { "SEEKTABLE" } else { "CUESHEET" }
+    } else if bt == 2 || bt == 3 || bt == 5 {
+        let name = if bt == 2 { "APPLICATION" } else if bt == 3 { "SEEKTABLE" } else { "CUESHEET" }
         proj.raw_records.push(RawRecord { kind: "BLOCK", key: name, preview: "${blen} bytes", preserved: true })
     }
 }
@@ -185,126 +157,97 @@ priv fn apply_flac_block(mut proj: MetadataProjection, bt: u8, body: [u8], blen:
 pub fn parse_flac(data: [u8]) -> MetadataProjection fails { TagError } {
     let parsed = parse_flac_blocks(data)?
     let proj = MetadataProjection { tech: TechInfo { format_label: "FLAC", tag_version: "Vorbis Comment", file_size: data.len } }
-    for i in 0..parsed.0.len() {
-        let body = parsed.0[i].body.view_of()
-        apply_flac_block(mut proj, parsed.0[i].block_type, body, body.len, data.len)?
-    }
+    for b in parsed.0 { apply_flac_block(mut proj, b.block_type, b.body.view_of(), b.body.len(), data.len)? }
     move proj
 }
 
 // Streaming FLAC metadata reader: reads ONLY metadata blocks via pread, ZERO audio bytes!
 pub fn parse_flac_fd(fd: std.os.Fd, file_size: u64) -> MetadataProjection needs { std.sys.Fs } fails { TagError, std.sys.IoError } {
-    if file_size < 4u64 { fail .Malformed { detail: "FLAC file too short" } }
-    let magic = std.sys.Fs.read_exact_at(fd, 0u64, 4u64)?
-    if !is_flac_magic(magic.view_of()) { fail .Malformed { detail: "Missing fLaC stream marker" } }
+    if file_size < 4 || !is_flac_magic(std.sys.Fs.read_exact_at(fd, 0, 4)?.view_of()) {
+        fail .Malformed { detail: "Missing fLaC stream marker" }
+    }
     let proj = MetadataProjection { tech: TechInfo { format_label: "FLAC", tag_version: "Vorbis Comment", file_size } }
-    let pos: u64 = 4u64
-    let done = false
+    let (pos, done): (u64, bool) = (4, false)
     while !done {
-        if pos + 4u64 > file_size { fail .Malformed { detail: "Truncated FLAC metadata block header" } }
-        let hdr = std.sys.Fs.read_exact_at(fd, pos, 4u64)?
-        let bt = hdr[0] & 0x7Fu8
-        let blen = std.bytes.load_u24_be(hdr.view_of(), 1u64).to_u64()
-        pos += 4u64
+        if pos + 4 > file_size { fail .Malformed { detail: "Truncated FLAC metadata block header" } }
+        let hdr = std.sys.Fs.read_exact_at(fd, pos, 4)?
+        let (bt, blen) = (hdr[0] & 0x7Fu8, std.bytes.load_u24_be(hdr.view_of(), 1).to_u64())
+        pos += 4
         if blen > file_size - pos { fail .Malformed { detail: "Truncated FLAC metadata block body" } }
-        if bt == 0u8 || bt == 4u8 || bt == 6u8 {
+        if bt == 0 || bt == 4 || bt == 6 {
             if blen > MAX_META_BYTES { fail .Unsupported { detail: "FLAC metadata block exceeds limit" } }
-            let body = std.sys.Fs.read_exact_at(fd, pos, blen)?
-            apply_flac_block(mut proj, bt, body.view_of(), blen, file_size)?
+            apply_flac_block(mut proj, bt, std.sys.Fs.read_exact_at(fd, pos, blen)?.view_of(), blen, file_size)?
         } else {
             apply_flac_block(mut proj, bt, [], blen, file_size)?
         }
         pos += blen
-        if (hdr[0] & 0x80u8) != 0u8 { done = true }
+        done = (hdr[0] & 0x80u8) != 0u8
     }
     move proj
 }
 
 // Selective non-destructive patcher for native FLAC (RFC 9639).
 pub fn patch_flac(data: [u8], staged: StagedEdits) -> Vec<u8> fails { TagError } {
-    let parsed = parse_flac_blocks(data)?
-    let blocks = parsed.0
-    let audio_offset = parsed.1
-    let vendor = "reference libFLAC"
-    let orig_entries: Vec<VorbisEntry> = []
-    let kept_blocks: Vec<FlacBlock> = []
-    let front_replaced = false
-
-    for i in 0..blocks.len() {
-        let bt = blocks[i].block_type
-        if bt == 1u8 {
-            // Padding re-emitted at end
-        } else if bt == 4u8 {
-            let vc = parse_vorbis_comment_block(blocks[i].body.view_of())?
-            vendor = vc.0
-            for j in 0..vc.1.len() { orig_entries.push(vc.1[j].clone()) }
-        } else if bt == 6u8 {
-            let pic = parse_flac_picture_block(blocks[i].body.view_of())?
-            if pic.role == .FrontCover {
-                match staged.art {
-                    .Keep => kept_blocks.push(blocks[i].clone())
-                    .RemoveFront => ()
-                    .SetFront { mime, data: art_data, width, height } => {
-                        if !front_replaced {
-                            kept_blocks.push(FlacBlock { block_type: 6u8, body: encode_flac_picture_block(.FrontCover, mime, "", art_data.view_of(), width, height) })
-                            front_replaced = true
-                        }
-                    }
-                }
-            } else {
-                kept_blocks.push(blocks[i].clone())
-            }
-        } else {
-            kept_blocks.push(blocks[i].clone())
+    let (blocks, audio_offset) = parse_flac_blocks(data)?
+    let (vendor, orig_entries, kept_blocks): (str, Vec<VorbisEntry>, Vec<FlacBlock>) = ("reference libFLAC", [], [])
+    let (pic_count, has_explicit_front, front_replaced): (u64, bool, bool) = (0, false, false)
+    for b in blocks {
+        if b.block_type == 6 {
+            pic_count += 1
+            if parse_flac_picture_block(b.body.view_of())?.role == .FrontCover { has_explicit_front = true }
         }
     }
-
-    if !front_replaced && staged.art is .SetFront { mime, data: art_data, width, height } {
-        kept_blocks.push(FlacBlock { block_type: 6u8, body: encode_flac_picture_block(.FrontCover, mime, "", art_data.view_of(), width, height) })
+    for b in blocks {
+        let bt = b.block_type
+        if bt == 1 {
+        } else if bt == 4 {
+            let vc = parse_vorbis_comment_block(b.body.view_of())?
+            vendor = vc.0
+            for e in vc.1 { orig_entries.push(e.clone()) }
+        } else if bt == 6 && is_effective_front(has_explicit_front, pic_count, parse_flac_picture_block(b.body.view_of())?.role) {
+            match staged.art {
+                .Keep => kept_blocks.push(b.clone())
+                .RemoveFront => ()
+                .SetFront { mime, data: art_data, width, height } => if !front_replaced {
+                    kept_blocks.push(FlacBlock { block_type: 6, body: encode_flac_picture_block(.FrontCover, mime, "", art_data.view_of(), width, height) })
+                    front_replaced = true
+                }
+            }
+        } else { kept_blocks.push(b.clone()) }
     }
-
+    if !front_replaced && staged.art is .SetFront { mime, data: art_data, width, height } {
+        kept_blocks.push(FlacBlock { block_type: 6, body: encode_flac_picture_block(.FrontCover, mime, "", art_data.view_of(), width, height) })
+    }
     // Preserve existing key casing/conventions (e.g. TOTALTRACKS vs TRACKTOTAL)
     let preferred_keys: Map<FieldId, str> = Map.new()
     let new_entries: Vec<VorbisEntry> = []
-    for i in 0..orig_entries.len() {
-        match vorbis_key_to_field(orig_entries[i].upper_key.clone()) {
+    for e in orig_entries {
+        match vorbis_key_to_field(e.upper_key) {
             .Some(fid) => {
-                if !preferred_keys.contains(fid) { preferred_keys.insert(fid, orig_entries[i].raw_key.clone()) }
-                if staged.field_op(fid) is .Keep { new_entries.push(orig_entries[i].clone()) }
+                if !preferred_keys.contains(fid) { preferred_keys.insert(fid, e.raw_key.clone()) }
+                if staged.field_op(fid) is .Keep { new_entries.push(e.clone()) }
             }
-            .None => new_entries.push(orig_entries[i].clone())
+            .None => new_entries.push(e.clone())
         }
     }
-
-    let fields = all_fields()
-    for i in 0..fields.len() {
-        let fid = fields[i]
+    for fid in all_fields() {
         if staged.field_op(fid) is .Set { values } {
             let rk = preferred_keys.lookup(fid) ?? default_vorbis_key(fid)
-            let uk = ascii_upper(rk)
-            for j in 0..values.len() {
-                new_entries.push(VorbisEntry { raw_key: rk.clone(), upper_key: uk.clone(), value: values[j].clone() })
-            }
+            let uk = std.text.ascii_upper_str(rk)
+            for v in values { new_entries.push(VorbisEntry { raw_key: rk.clone(), upper_key: uk.clone(), value: v.clone() }) }
         }
     }
-
     let final_blocks: Vec<FlacBlock> = []
-    for i in 0..kept_blocks.len() {
-        if kept_blocks[i].block_type == 0u8 { final_blocks.push(kept_blocks[i].clone()) }
-    }
-    final_blocks.push(FlacBlock { block_type: 4u8, body: encode_vorbis_comment_block(vendor, new_entries) })
-    for i in 0..kept_blocks.len() {
-        if kept_blocks[i].block_type != 0u8 { final_blocks.push(kept_blocks[i].clone()) }
-    }
-    final_blocks.push(FlacBlock { block_type: 1u8, body: std.bytes.Bytes.zeroed(256u64).into_vec() })
-
-    let out = std.bytes.Bytes.with_capacity(data.len + 1024u64)
-    out.push_bytes([0x66u8, 0x4Cu8, 0x61u8, 0x43u8])
+    for b in kept_blocks { if b.block_type == 0 { final_blocks.push(b.clone()) } }
+    final_blocks.push(FlacBlock { block_type: 4, body: encode_vorbis_comment_block(vendor, new_entries) })
+    for b in kept_blocks { if b.block_type != 0 { final_blocks.push(b.clone()) } }
+    final_blocks.push(FlacBlock { block_type: 1, body: std.bytes.Bytes.zeroed(256).into_vec() })
+    let out = std.bytes.Bytes.with_capacity(data.len + 1024)
+    out.push_bytes(b"fLaC")
     for i in 0..final_blocks.len() {
-        let is_last = i + 1u64 == final_blocks.len()
         let blen = final_blocks[i].body.len()
-        if blen > 0xFF_FFFFu64 { fail .Unsupported { detail: "FLAC metadata block exceeds 16 MiB limit" } }
-        out.push_byte((final_blocks[i].block_type & 0x7Fu8) | (if is_last { 0x80u8 } else { 0u8 }))
+        if blen > 0xFF_FFFF { fail .Unsupported { detail: "FLAC metadata block exceeds 16 MiB limit" } }
+        out.push_byte((final_blocks[i].block_type & 0x7Fu8) | (if i + 1 == final_blocks.len() { 0x80u8 } else { 0u8 }))
         out.push_u24_be(blen.to_u32())
         out.push_bytes(final_blocks[i].body.view_of())
     }

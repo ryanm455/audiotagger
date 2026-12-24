@@ -34,7 +34,7 @@ test "cloud: CloudStatFsFallback works under MemFs and CloudStatLive works on re
     provide { std.sys.MemFs, CloudStatFsFallback } {
         std.sys.Fs.make_dir_all("/music")?
         std.sys.Fs.write("/music/demo.flac", [1u8, 2, 3, 4])?
-        let p = probe_file("/music/demo.flac")?
+        let p = CloudStat.probe("/music/demo.flac")?
         assert !p.should_withhold_read()
         assert p.size == 4u64
         assert p.nlink == 1u64
@@ -45,10 +45,34 @@ test "cloud: CloudStatFsFallback works under MemFs and CloudStatLive works on re
         defer std.r#test.TempDir.close_quiet(move tmp)
         let p = std.path.join(tmp.path(), "real.mp3")
         std.sys.Fs.write(p, [0x49u8, 0x44, 0x33])?
-        let info = probe_file(p)?
+        let info = CloudStat.probe(p)?
         assert !info.is_dataless
         assert !info.is_symlink
         assert info.nlink == 1u64
         assert info.size == 3u64
     }
+}
+
+test "model: wyhash art fingerprint distinguishes identical-endpoint blobs and effective_front_art_meta is exact" {
+    let a: Vec<u8> = [0xFFu8, 0xD8, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0xD9]
+    let b: Vec<u8> = [0xFFu8, 0xD8, 0xAA, 0xBB, 0x33, 0xCC, 0xDD, 0xEE, 0xD9]
+    let pa = Picture { role: .FrontCover, mime: "image/jpeg", data: a, width: 600, height: 600 }
+    let pb = Picture { role: .FrontCover, mime: "image/jpeg", data: b, width: 600, height: 600 }
+    assert picture_fingerprint(pa) != picture_fingerprint(pb)
+
+    let saved = MetadataProjection { pictures: [pa] }
+    let staged = StagedEdits {}
+    assert saved.front_picture_index() == .Some(0)
+    assert staged.effective_front_art_meta(saved) == .Some((9, 600, 600))
+    staged.set_art(saved, .RemoveFront)
+    assert staged.effective_front_art_meta(saved) == .None
+    assert staged.is_art_modified(saved)
+}
+
+test "model: format_from_extension handles mixed case and rejects non-audio" {
+    assert format_from_extension("/music/Track.FLAC") == .Flac
+    assert format_from_extension("/music/song.Mp3") == .Mp3
+    assert format_from_extension("/music/mix.M4A") == .M4a
+    assert format_from_extension("/music/notes.txt") == .Unknown
+    assert format_from_extension("/music/.hidden") == .Unknown
 }
