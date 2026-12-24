@@ -1,13 +1,7 @@
 namespace tagger.ops
 
 @derive(Copy, Eq, Hash)
-pub enum HealthFilter {
-    MissingArt
-    MissingTags
-    OversizedArt
-    CloudOnly
-    Modified
-}
+pub enum HealthFilter { MissingArt, MissingTags, OversizedArt, CloudOnly, Modified }
 
 pub fn health_filter_label(f: HealthFilter) -> str {
     match f {
@@ -21,31 +15,19 @@ pub fn health_filter_label(f: HealthFilter) -> str {
 
 @derive(Copy, Eq)
 pub struct HealthCounts {
-    pub missing_art: u64 = 0
-    pub missing_tags: u64 = 0
-    pub oversized_art: u64 = 0
-    pub cloud_only: u64 = 0
-    pub modified: u64 = 0
+    pub missing_art: u64 = 0, pub missing_tags: u64 = 0, pub oversized_art: u64 = 0
+    pub cloud_only: u64 = 0, pub modified: u64 = 0
 }
 
 pub fn HealthCounts.for_filter(c: HealthCounts, f: HealthFilter) -> u64 {
     match f {
-        .MissingArt => c.missing_art
-        .MissingTags => c.missing_tags
-        .OversizedArt => c.oversized_art
-        .CloudOnly => c.cloud_only
-        .Modified => c.modified
+        .MissingArt => c.missing_art, .MissingTags => c.missing_tags
+        .OversizedArt => c.oversized_art, .CloudOnly => c.cloud_only, .Modified => c.modified
     }
 }
 
 @derive(Copy, Eq)
-pub enum SortCol {
-    Title
-    Artist
-    Album
-    Track
-    Format
-}
+pub enum SortCol { Title, Artist, Album, Track, Format }
 
 @derive(Eq)
 pub enum FieldAggregate {
@@ -65,139 +47,66 @@ pub enum ArtAggregate {
 }
 
 @derive(Copy, Eq)
-pub struct SelectionEligibility {
-    pub total: u64 = 0
-    pub editable: u64 = 0
-    pub cloud_only: u64 = 0
-    pub read_only: u64 = 0
-}
+pub struct SelectionEligibility { pub total: u64 = 0, pub editable: u64 = 0, pub cloud_only: u64 = 0, pub read_only: u64 = 0 }
 
-pub fn SelectionEligibility.can_edit_all(e: SelectionEligibility) -> bool {
-    e.total > 0 && e.editable == e.total
-}
+pub fn SelectionEligibility.can_edit_all(e: SelectionEligibility) -> bool { e.total > 0 && e.editable == e.total }
+pub fn SelectionEligibility.is_mixed_compat(e: SelectionEligibility) -> bool { e.total > 1 && e.editable > 0 && e.editable < e.total }
 
-pub fn SelectionEligibility.is_mixed_compat(e: SelectionEligibility) -> bool {
-    e.total > 1 && e.editable > 0 && e.editable < e.total
-}
-
-pub struct ArtBlob {
-    pub mime: str
-    pub data: Vec<u8>
-    pub width: u32
-    pub height: u32
-}
-
-pub struct ArtBlobStore {
-    pub blobs: Vec<ArtBlob> = []
-    priv by_hash: Map<u64, Vec<u64>> = Map.new()
-}
+pub struct ArtBlob { pub mime: str, pub data: Vec<u8>, pub width: u32, pub height: u32 }
+pub struct ArtBlobStore { pub blobs: Vec<ArtBlob> = [], priv by_hash: Map<u64, Vec<u64>> = Map.new() }
 
 priv fn ArtBlobStore.find(store: ArtBlobStore, h: u64, mime: str, data: [u8]) -> Option<u64> {
     let .Some(bucket) = store.by_hash.get_view(h) else { return .None }
     for bi in bucket.view_of() {
-        if store.blobs[bi].mime == mime && std.bytes.eq(store.blobs[bi].data, data) {
-            return .Some(bi)
-        }
+        if store.blobs[bi].mime == mime && std.bytes.eq(store.blobs[bi].data, data) { return .Some(bi) }
     }
     .None
 }
 
-pub fn ArtBlobStore.intern(mut store: ArtBlobStore, mime: str, move data: Vec<u8>, width: u32, height: u32) -> u64 {
-    let h = std.hash.wyhash(data, 0)
-    if store.find(h, mime, data) is .Some(id) { return id }
+priv fn ArtBlobStore.push_blob(mut store: ArtBlobStore, h: u64, mime: str, move data: Vec<u8>, width: u32, height: u32) -> u64 {
     let id = store.blobs.len()
     store.blobs.push(ArtBlob { mime: mime.clone(), data: move data, width, height })
     store.by_hash.push_entry(h, id)
     id
 }
 
+pub fn ArtBlobStore.intern(mut store: ArtBlobStore, mime: str, move data: Vec<u8>, width: u32, height: u32) -> u64 {
+    let h = std.hash.wyhash(data, 0)
+    store.find(h, mime, data) ?? store.push_blob(h, mime, move data, width, height)
+}
+
 priv fn ArtBlobStore.intern_view(mut store: ArtBlobStore, mime: str, data: [u8], width: u32, height: u32) -> u64 {
     let h = std.hash.wyhash(data, 0)
-    if store.find(h, mime, data) is .Some(id) { return id }
-    let id = store.blobs.len()
-    store.blobs.push(ArtBlob { mime: mime.clone(), data: data.to_vec(), width, height })
-    store.by_hash.push_entry(h, id)
-    id
+    store.find(h, mime, data) ?? store.push_blob(h, mime, data.to_vec(), width, height)
 }
 
 @derive(Copy, Eq)
-pub enum ArtSnapshot {
-    Absent
-    Blob { blob_id: u64 }
-}
+pub enum ArtSnapshot { Absent, Blob { blob_id: u64 } }
 
-pub struct TrackFieldDelta {
-    pub track_id: u64
-    pub field: tagger.tag.FieldId
-    pub before: Vec<str>
-    pub after: Vec<str>
-}
-
+pub struct TrackFieldDelta { pub track_id: u64, pub field: tagger.tag.FieldId, pub before: Vec<str>, pub after: Vec<str> }
 @derive(Copy)
-pub struct TrackArtDelta {
-    pub track_id: u64
-    pub before: ArtSnapshot
-    pub after: ArtSnapshot
-}
-
-pub struct EditCommand {
-    pub label: str
-    pub field_deltas: Vec<TrackFieldDelta> = []
-    pub art_deltas: Vec<TrackArtDelta> = []
-}
+pub struct TrackArtDelta { pub track_id: u64, pub before: ArtSnapshot, pub after: ArtSnapshot }
+pub struct EditCommand { pub label: str, pub field_deltas: Vec<TrackFieldDelta> = [], pub art_deltas: Vec<TrackArtDelta> = [] }
 
 pub struct PreviewRow {
-    pub track_id: u64
-    pub filename: str
-    pub field: tagger.tag.FieldId
-    pub before: str
-    pub after: str
-    pub after_values: Vec<str> = []
+    pub track_id: u64, pub filename: str, pub field: tagger.tag.FieldId
+    pub before: str, pub after: str, pub after_values: Vec<str> = []
 }
+pub struct TransformPreview { pub label: str, pub rows: Vec<PreviewRow> = [], pub skipped_count: u64 = 0 }
 
-pub struct TransformPreview {
-    pub label: str
-    pub rows: Vec<PreviewRow> = []
-    pub skipped_count: u64 = 0
-}
-
-pub struct DiffFieldEntry {
-    pub field: tagger.tag.FieldId
-    pub label: str
-    pub before: str
-    pub after: str
-    pub is_removal: bool
-}
-
-pub struct DiffArtEntry {
-    pub before_desc: str
-    pub after_desc: str
-    pub byte_delta: i64
-    pub is_removal: bool
-}
-
+pub struct DiffFieldEntry { pub field: tagger.tag.FieldId, pub label: str, pub before: str, pub after: str, pub is_removal: bool }
+pub struct DiffArtEntry { pub before_desc: str, pub after_desc: str, pub byte_delta: i64, pub is_removal: bool }
 pub struct TrackDiff {
-    pub track_id: u64
-    pub filename: str
-    pub parent_dir: str
-    pub is_hidden: bool
-    pub fields: Vec<DiffFieldEntry> = []
-    pub art: Option<DiffArtEntry> = .None
+    pub track_id: u64, pub filename: str, pub parent_dir: str, pub is_hidden: bool
+    pub fields: Vec<DiffFieldEntry> = [], pub art: Option<DiffArtEntry> = .None
 }
 
 pub struct BatchSaveReport {
-    pub saved_count: u64 = 0
-    pub noop_count: u64 = 0
-    pub conflict_ids: Vec<u64> = []
-    pub failed: Vec<(u64, str, str)> = []
+    pub saved_count: u64 = 0, pub noop_count: u64 = 0
+    pub conflict_ids: Vec<u64> = [], pub failed: Vec<(u64, str, str)> = []
 }
 
-priv struct SortKey {
-    id: u64
-    num: u64
-    text: str
-    empty: bool
-}
+priv struct SortKey { id: u64, num: u64, text: str, empty: bool }
 
 pub struct Workspace {
     pub tracks: Vec<tagger.tag.Track> = []
@@ -221,25 +130,11 @@ pub struct Workspace {
     pub blobs: ArtBlobStore = ArtBlobStore {}
 }
 
-pub fn Workspace.new() -> Workspace {
-    Workspace {}
-}
-
-pub fn Workspace.find_index(w: Workspace, track_id: u64) -> Option<u64> {
-    w.id_to_index.lookup(track_id)
-}
-
-pub fn Workspace.has_path(w: Workspace, path: str) -> bool {
-    w.path_to_id.contains(path)
-}
-
-pub fn Workspace.is_selected(w: Workspace, track_id: u64) -> bool {
-    w.selected_set.contains(track_id)
-}
-
-pub fn Workspace.modified_track_count(w: Workspace) -> u64 {
-    w.modified_count
-}
+pub fn Workspace.new() -> Workspace { Workspace {} }
+pub fn Workspace.find_index(w: Workspace, track_id: u64) -> Option<u64> { w.id_to_index.lookup(track_id) }
+pub fn Workspace.has_path(w: Workspace, path: str) -> bool { w.path_to_id.contains(path) }
+pub fn Workspace.is_selected(w: Workspace, track_id: u64) -> bool { w.selected_set.contains(track_id) }
+pub fn Workspace.modified_track_count(w: Workspace) -> u64 { w.modified_count }
 
 priv fn Workspace.set_selection(mut w: Workspace, move ids: Vec<u64>) {
     let next_set: Set<u64> = Set.new()
@@ -248,44 +143,36 @@ priv fn Workspace.set_selection(mut w: Workspace, move ids: Vec<u64>) {
     w.selected_set = move next_set
 }
 
-priv fn Workspace.push_cmd(
-    mut w: Workspace,
-    label: str,
-    move field_deltas: Vec<TrackFieldDelta>,
-    move art_deltas: Vec<TrackArtDelta>,
-) {
+priv fn Workspace.push_cmd(mut w: Workspace, label: str, move field_deltas: Vec<TrackFieldDelta>, move art_deltas: Vec<TrackArtDelta>) {
     w.undo_stack.push(EditCommand { label: label.clone(), field_deltas: move field_deltas, art_deltas: move art_deltas })
     w.redo_stack.clear()
     w.recompute_projection()
 }
 
 pub fn Workspace.add_track(mut w: Workspace, move trk: tagger.tag.Track) -> u64 {
-    if w.path_to_id.lookup(trk.path) is .Some(existing_id) {
-        return existing_id
-    }
+    if w.path_to_id.lookup(trk.path) is .Some(existing_id) { return existing_id }
     let id = w.next_id
     w.next_id += 1
     trk.id = id
-    let idx = w.tracks.len()
     w.path_to_id.insert(trk.path.clone(), id)
-    w.id_to_index.insert(id, idx)
+    w.id_to_index.insert(id, w.tracks.len())
     w.tracks.push(move trk)
     id
 }
 
 priv fn has_hidden_segment(root: str, full_path: str) -> bool {
-    let start: u64 = if full_path.starts_with(root) {
-        let rlen = root.len()
-        if full_path.len() > rlen && (full_path.byte(rlen) == '/' || full_path.byte(rlen) == '\\') {
-            rlen + 1
-        } else {
-            rlen
-        }
-    } else {
-        0
-    }
+    let rlen = root.len()
+    let start: u64 = if !full_path.starts_with(root) { 0 }
+        else if full_path.len() > rlen && (full_path.byte(rlen) == '/' || full_path.byte(rlen) == '\\') { rlen + 1 }
+        else { rlen }
     let rel = full_path[start..full_path.len()]
     rel.starts_with(".") || rel.contains("/.") || rel.contains("\\.")
+}
+
+priv fn Workspace.try_load_audio(mut w: Workspace, path: str) -> u64 needs { std.sys.Fs, tagger.tag.CloudStat } {
+    if !tagger.tag.is_supported_audio_path(path) || w.has_path(path) { return 0 }
+    let _ = w.add_track(tagger.tag.load_track(0, path, false))
+    1
 }
 
 pub fn Workspace.open_paths(mut w: Workspace, paths: Vec<str>) -> u64 needs { std.sys.Fs, tagger.tag.CloudStat } {
@@ -296,23 +183,15 @@ pub fn Workspace.open_paths(mut w: Workspace, paths: Vec<str>) -> u64 needs { st
             let .Ok(entries) = try std.fs_ops.walk_dir(p) else { continue }
             for ent in entries {
                 if ent.is_dir || has_hidden_segment(p, ent.path) { continue }
-                if !tagger.tag.is_supported_audio_path(ent.path) || w.has_path(ent.path) { continue }
                 let .Ok(fst) = try std.sys.Fs.lstat(ent.path) else { continue }
-                if fst.kind != .File { continue }
-                let trk = tagger.tag.load_track(0, ent.path, false)
-                let _ = w.add_track(move trk)
-                added += 1
+                if fst.kind == .File { added += w.try_load_audio(ent.path) }
             }
-        } else if st.kind == .File && tagger.tag.is_supported_audio_path(p) && !w.has_path(p) {
-            let trk = tagger.tag.load_track(0, p, false)
-            let _ = w.add_track(move trk)
-            added += 1
+        } else if st.kind == .File {
+            added += w.try_load_audio(p)
         }
     }
     w.recompute_projection()
-    if w.selected_ids.is_empty() && !w.visible_ids.is_empty() {
-        w.select_single(w.visible_ids[0])
-    }
+    if w.selected_ids.is_empty() && !w.visible_ids.is_empty() { w.select_single(w.visible_ids[0]) }
     added
 }
 
@@ -326,13 +205,11 @@ pub fn Workspace.download_and_load(mut w: Workspace, track_id: u64) -> bool need
 
 priv fn saved_front_index(m: tagger.tag.MetadataProjection) -> Option<u64> {
     let fi = m.pictures.find_index { p => p.role == .FrontCover }
-    if fi is .Some(i) {
-        return .Some(i)
-    }
+    if fi is .Some(i) { return .Some(i) }
     if m.pictures.len() == 1 && m.pictures[0].role == .Other { .Some(0) } else { .None }
 }
 
-/// Zero-copy front cover metadata: returns `(byte_len, width, height)` without cloning picture data.
+/// Zero-copy front cover metadata `(byte_len, width, height)` without cloning picture data.
 priv fn front_art_meta(t: tagger.tag.Track) -> Option<(u64, u32, u32)> {
     match t.staged.art {
         .RemoveFront => .None
@@ -345,10 +222,7 @@ priv fn front_art_meta(t: tagger.tag.Track) -> Option<(u64, u32, u32)> {
 }
 
 pub fn track_has_oversized_art(t: tagger.tag.Track) -> bool {
-    match front_art_meta(t) {
-        .Some(meta) => meta.0 > 2_097_152 || meta.1 > 2000 || meta.2 > 2000
-        .None => false
-    }
+    match front_art_meta(t) { .Some(m) => m.0 > 2_097_152 || m.1 > 2000 || m.2 > 2000, .None => false }
 }
 
 pub fn track_missing_tags(t: tagger.tag.Track) -> bool {
@@ -359,9 +233,7 @@ pub fn track_missing_tags(t: tagger.tag.Track) -> bool {
     )
 }
 
-pub fn track_missing_art(t: tagger.tag.Track) -> bool {
-    !t.is_cloud_only() && front_art_meta(t).is_none()
-}
+pub fn track_missing_art(t: tagger.tag.Track) -> bool { !t.is_cloud_only() && front_art_meta(t).is_none() }
 
 priv fn track_matches_query(t: tagger.tag.Track, needle: [u8], fold: fuzzy.CaseFold) -> bool {
     fuzzy.is_subseq(needle, t.staged.effective_first(t.saved, .Title), fold)
@@ -373,45 +245,32 @@ priv fn track_matches_query(t: tagger.tag.Track, needle: [u8], fold: fuzzy.CaseF
 
 priv fn track_matches_filter(t: tagger.tag.Track, f: HealthFilter) -> bool {
     match f {
-        .CloudOnly => t.is_cloud_only()
-        .MissingArt => track_missing_art(t)
-        .MissingTags => track_missing_tags(t)
-        .OversizedArt => !t.is_cloud_only() && track_has_oversized_art(t)
+        .CloudOnly => t.is_cloud_only(), .MissingArt => track_missing_art(t)
+        .MissingTags => track_missing_tags(t), .OversizedArt => !t.is_cloud_only() && track_has_oversized_art(t)
         .Modified => t.is_modified()
     }
 }
 
-pub fn Workspace.has_filter(w: Workspace, f: HealthFilter) -> bool {
-    w.active_filters.contains(f)
-}
+pub fn Workspace.has_filter(w: Workspace, f: HealthFilter) -> bool { w.active_filters.contains(f) }
+pub fn Workspace.clear_filters(mut w: Workspace) { w.active_filters.clear(); w.recompute_projection() }
+pub fn Workspace.set_query(mut w: Workspace, move q: str) { w.query = move q; w.recompute_projection() }
 
 pub fn Workspace.toggle_filter(mut w: Workspace, f: HealthFilter) {
-    if w.active_filters.contains(f) {
-        w.active_filters.retain { x => x != f }
-    } else {
-        w.active_filters.push(f)
-    }
-    w.recompute_projection()
-}
-
-pub fn Workspace.clear_filters(mut w: Workspace) {
-    w.active_filters.clear()
-    w.recompute_projection()
-}
-
-pub fn Workspace.set_query(mut w: Workspace, move q: str) {
-    w.query = move q
+    if w.active_filters.contains(f) { w.active_filters.retain { x => x != f } }
+    else { w.active_filters.push(f) }
     w.recompute_projection()
 }
 
 pub fn Workspace.toggle_sort(mut w: Workspace, col: SortCol) {
-    if w.sort_col == col { w.sort_asc = !w.sort_asc }
-    else { w.sort_col = col; w.sort_asc = true }
+    if w.sort_col == col { w.sort_asc = !w.sort_asc } else { w.sort_col = col; w.sort_asc = true }
     w.recompute_projection()
 }
 
-priv fn cmp_u64(a: u64, b: u64) -> Ordering {
-    if a < b { .Less } else if a > b { .Greater } else { .Equal }
+priv fn cmp_u64(a: u64, b: u64) -> Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+
+priv fn text_sort_key(id: u64, s: str, allow_empty: bool) -> SortKey {
+    let empty = allow_empty && s.is_empty()
+    SortKey { id, num: 0, text: if empty { "" } else { tagger.tag.ascii_lower(s) }, empty }
 }
 
 priv fn build_sort_key(t: tagger.tag.Track, col: SortCol) -> SortKey {
@@ -421,67 +280,40 @@ priv fn build_sort_key(t: tagger.tag.Track, col: SortCol) -> SortKey {
             let num = n_opt ?? std.u64.MAX
             SortKey { id: t.id, num, text: "", empty: num == std.u64.MAX }
         }
-        .Title => SortKey { id: t.id, num: 0, text: tagger.tag.ascii_lower(t.display_title()), empty: false }
-        .Artist => {
-            let s = t.staged.effective_first(t.saved, .Artist)
-            let empty = s.is_empty()
-            SortKey { id: t.id, num: 0, text: if empty { "" } else { tagger.tag.ascii_lower(s) }, empty }
-        }
-        .Album => {
-            let s = t.staged.effective_first(t.saved, .Album)
-            let empty = s.is_empty()
-            SortKey { id: t.id, num: 0, text: if empty { "" } else { tagger.tag.ascii_lower(s) }, empty }
-        }
-        .Format => SortKey { id: t.id, num: 0, text: tagger.tag.ascii_lower(tagger.tag.format_short_label(t.format)), empty: false }
+        .Title => text_sort_key(t.id, t.display_title(), false)
+        .Artist => text_sort_key(t.id, t.staged.effective_first(t.saved, .Artist), true)
+        .Album => text_sort_key(t.id, t.staged.effective_first(t.saved, .Album), true)
+        .Format => text_sort_key(t.id, tagger.tag.format_short_label(t.format), false)
     }
 }
 
 priv fn cmp_sort_key(a: SortKey, b: SortKey, col: SortCol, asc: bool) -> Ordering {
     if a.empty != b.empty { return if !a.empty { .Less } else { .Greater } }
-    let ord = if a.empty {
-        Ordering.Equal
-    } else if col == .Track {
-        cmp_u64(a.num, b.num)
-    } else {
-        std.text.cmp(a.text, b.text)
-    }
-    let directed = if asc { ord } else { ord.reverse() }
-    directed.then(cmp_u64(a.id, b.id))
+    let ord = if a.empty { Ordering.Equal } else if col == .Track { cmp_u64(a.num, b.num) } else { std.text.cmp(a.text, b.text) }
+    (if asc { ord } else { ord.reverse() }).then(cmp_u64(a.id, b.id))
 }
 
 pub fn Workspace.recompute_projection(mut w: Workspace) {
     let q_trim = std.text.trim_view(w.query)
     let has_q = !q_trim.is_empty()
     let fold = fuzzy.fold_of(.Insensitive, q_trim)
-
     let hc = HealthCounts {}
     let mod_total: u64 = 0
     let keys: Vec<SortKey> = Vec.with_capacity(w.tracks.len())
-    let no_filters = w.active_filters.is_empty()
 
     for t in w.tracks {
         let is_mod = t.is_modified()
         if is_mod { mod_total += 1 }
         if has_q && !track_matches_query(t, q_trim, fold) { continue }
-
-        if t.is_cloud_only() {
-            hc.cloud_only += 1
-        } else {
+        if t.is_cloud_only() { hc.cloud_only += 1 } else {
             if track_missing_art(t) { hc.missing_art += 1 }
             if track_missing_tags(t) { hc.missing_tags += 1 }
             if track_has_oversized_art(t) { hc.oversized_art += 1 }
         }
         if is_mod { hc.modified += 1 }
-
-        let hit = if no_filters {
-            true
-        } else {
-            for f in w.active_filters {
-                if track_matches_filter(t, f) { break true }
-            } else {
-                false
-            }
-        }
+        let hit = w.active_filters.is_empty() || for f in w.active_filters {
+            if track_matches_filter(t, f) { break true }
+        } else { false }
         if hit { keys.push(build_sort_key(t, w.sort_col)) }
     }
     w.health = hc
@@ -490,22 +322,15 @@ pub fn Workspace.recompute_projection(mut w: Workspace) {
     keys.sort_by { a, b => cmp_sort_key(a, b, w.sort_col, w.sort_asc) }
     let vis: Vec<u64> = Vec.with_capacity(keys.len())
     let vis_set: Set<u64> = Set.new()
-    for k in keys {
-        vis.push(k.id)
-        let _ = vis_set.insert(k.id)
-    }
+    for k in keys { vis.push(k.id); let _ = vis_set.insert(k.id) }
     w.visible_ids = move vis
 
     let next_sel: Vec<u64> = []
     let next_sel_set: Set<u64> = Set.new()
     let dropped: u64 = 0
     for sid in w.selected_ids {
-        if vis_set.contains(sid) {
-            next_sel.push(sid)
-            let _ = next_sel_set.insert(sid)
-        } else {
-            dropped += 1
-        }
+        if vis_set.contains(sid) { next_sel.push(sid); let _ = next_sel_set.insert(sid) }
+        else { dropped += 1 }
     }
     w.selected_ids = move next_sel
     w.selected_set = move next_sel_set
@@ -532,13 +357,8 @@ pub fn Workspace.toggle_select(mut w: Workspace, track_id: u64) {
 }
 
 pub fn Workspace.select_range_to(mut w: Workspace, target_id: u64) {
-    let anchor = match w.anchor_id {
-        .Some(a) => a
-        .None => w.focus_id ?? target_id
-    }
-    let a_pos = w.visible_ids.find_index { id => id == anchor }
-    let t_pos = w.visible_ids.find_index { id => id == target_id }
-    match (a_pos, t_pos) {
+    let anchor = w.anchor_id ?? (w.focus_id ?? target_id)
+    match (w.visible_ids.find_index { id => id == anchor }, w.visible_ids.find_index { id => id == target_id }) {
         (.Some(ai), .Some(ti)) => {
             let lo = std.num.min(ai, ti)
             let hi = std.num.max(ai, ti)
@@ -553,46 +373,33 @@ pub fn Workspace.select_range_to(mut w: Workspace, target_id: u64) {
 
 pub fn Workspace.select_all_visible(mut w: Workspace) {
     w.set_selection(w.visible_ids.clone())
-    if !w.visible_ids.is_empty() {
-        w.anchor_id = .Some(w.visible_ids[0])
-        w.focus_id = .Some(w.visible_ids[0])
-    }
+    if !w.visible_ids.is_empty() { w.anchor_id = .Some(w.visible_ids[0]); w.focus_id = .Some(w.visible_ids[0]) }
 }
 
 pub fn Workspace.narrow_to_editable(mut w: Workspace) {
     let next: Vec<u64> = []
     for sid in w.selected_ids {
-        if w.find_index(sid) is .Some(idx) && w.tracks[idx].is_writable() {
-            next.push(sid)
-        }
+        if w.find_index(sid) is .Some(idx) && w.tracks[idx].is_writable() { next.push(sid) }
     }
     w.set_selection(move next)
 }
 
 pub fn Workspace.move_focus(mut w: Workspace, delta: i64, extend: bool) {
     if w.visible_ids.is_empty() { return }
-    let cur_pos: Option<u64> = match w.focus_id {
-        .Some(fid) => w.visible_ids.find_index { id => id == fid }
-        .None => .None
-    }
+    let cur_pos: Option<u64> = match w.focus_id { .Some(fid) => w.visible_ids.find_index { id => id == fid }, .None => .None }
     let last = (w.visible_ids.len() - 1).to_i64()
-    let next_pos: u64 = match cur_pos {
-        .None => 0
-        .Some(cp) => std.num.clamp(cp.to_i64() + delta, 0, last).to_u64()
-    }
-    let tid = w.visible_ids[next_pos]
-    if extend { w.select_range_to(tid) } else { w.select_single(tid) }
+    let next_pos: u64 = match cur_pos { .None => 0, .Some(cp) => std.num.clamp(cp.to_i64() + delta, 0, last).to_u64() }
+    if extend { w.select_range_to(w.visible_ids[next_pos]) } else { w.select_single(w.visible_ids[next_pos]) }
 }
 
 pub fn Workspace.selection_eligibility(w: Workspace) -> SelectionEligibility {
     let e = SelectionEligibility {}
     for sid in w.selected_ids {
-        if w.find_index(sid) is .Some(idx) {
-            e.total += 1
-            if w.tracks[idx].is_cloud_only() { e.cloud_only += 1 }
-            else if w.tracks[idx].is_writable() { e.editable += 1 }
-            else { e.read_only += 1 }
-        }
+        let .Some(idx) = w.find_index(sid) else { continue }
+        e.total += 1
+        if w.tracks[idx].is_cloud_only() { e.cloud_only += 1 }
+        else if w.tracks[idx].is_writable() { e.editable += 1 }
+        else { e.read_only += 1 }
     }
     e
 }
@@ -618,32 +425,29 @@ pub fn Workspace.aggregate_field(w: Workspace, field: tagger.tag.FieldId) -> Fie
         if !eff.is_empty() {
             filled += 1
             let is_first = distinct_keys.is_empty()
-            if eff.len() == 1 {
-                let _ = distinct_keys.insert_str_view(eff[0])
-            } else {
-                let _ = distinct_keys.insert(std.text.join(eff, "\u{1f}"))
-            }
+            if eff.len() == 1 { let _ = distinct_keys.insert_str_view(eff[0]) }
+            else { let _ = distinct_keys.insert(std.text.join(eff, "\u{1f}")) }
             if is_first { first_vals = move eff }
         }
     }
-
     if total == 0 { return .AllEmpty { dirty: false } }
     if any_removed && all_removed_or_empty { return .StagedRemoval }
     if filled == 0 { return .AllEmpty { dirty: any_dirty } }
-    if filled == total && distinct_keys.len() == 1 {
-        return .Shared { values: move first_vals, dirty: any_dirty }
-    }
+    if filled == total && distinct_keys.len() == 1 { return .Shared { values: move first_vals, dirty: any_dirty } }
     if filled < total { return .MixedPartial { filled, total, dirty: any_dirty } }
     .MixedDifferent { distinct: distinct_keys.len(), total, dirty: any_dirty }
 }
 
-priv fn art_sample_seen(samples: Vec<tagger.tag.Picture>, by_hash: Map<u64, Vec<u64>>, h: u64, mime: str, data: [u8]) -> bool {
-    let .Some(bucket) = by_hash.get_view(h) else { return false }
-    for bi in bucket.view_of() {
-        let s = samples[bi]
-        if s.mime == mime && std.bytes.eq(s.data, data) { return true }
+priv fn record_art_sample(mut samples: Vec<tagger.tag.Picture>, mut by_hash: Map<u64, Vec<u64>>, mime: str, data: [u8], width: u32, height: u32) {
+    let h = std.hash.wyhash(data, 0)
+    if by_hash.get_view(h) is .Some(bucket) {
+        for bi in bucket.view_of() {
+            if samples[bi].mime == mime && std.bytes.eq(samples[bi].data, data) { return }
+        }
     }
-    false
+    let si = samples.len()
+    samples.push(tagger.tag.Picture { role: .FrontCover, mime: mime.clone(), description: "", data: data.to_vec(), width, height })
+    by_hash.push_entry(h, si)
 }
 
 pub fn Workspace.aggregate_art(w: Workspace) -> ArtAggregate {
@@ -663,38 +467,21 @@ pub fn Workspace.aggregate_art(w: Workspace) -> ArtAggregate {
         match t.staged.art {
             .RemoveFront => any_removed = true
             .SetFront { mime, data, width, height } => {
-                all_removed_or_none = false
-                with_art += 1
-                let h = std.hash.wyhash(data, 0)
-                if !art_sample_seen(samples, by_hash, h, mime, data) {
-                    let si = samples.len()
-                    samples.push(tagger.tag.Picture { role: .FrontCover, mime: mime.clone(), description: "", data: data.clone(), width, height })
-                    by_hash.push_entry(h, si)
-                }
+                all_removed_or_none = false; with_art += 1
+                record_art_sample(mut samples, mut by_hash, mime, data, width, height)
             }
-            .Keep => {
-                if saved_front_index(t.saved) is .Some(pi) {
-                    let p = t.saved.pictures[pi]
-                    all_removed_or_none = false
-                    with_art += 1
-                    let h = std.hash.wyhash(p.data, 0)
-                    if !art_sample_seen(samples, by_hash, h, p.mime, p.data) {
-                        let si = samples.len()
-                        samples.push(p.clone())
-                        by_hash.push_entry(h, si)
-                    }
-                }
+            .Keep => if saved_front_index(t.saved) is .Some(pi) {
+                let p = t.saved.pictures[pi]
+                all_removed_or_none = false; with_art += 1
+                record_art_sample(mut samples, mut by_hash, p.mime, p.data, p.width, p.height)
             }
         }
     }
-
     if total == 0 { return .None }
     if any_removed && all_removed_or_none { return .StagedRemoval }
     if with_art == 0 { return .None }
     let without_art = total - with_art
-    if without_art == 0 && samples.len() == 1 {
-        return .Shared { pic: samples[0].clone(), dirty: any_dirty }
-    }
+    if without_art == 0 && samples.len() == 1 { return .Shared { pic: samples[0].clone(), dirty: any_dirty } }
     .Mixed { with_art, distinct: samples.len(), without_art, sample: move samples }
 }
 
@@ -703,15 +490,22 @@ priv fn apply_effective_field(mut t: tagger.tag.Track, f: tagger.tag.FieldId, mo
     else { t.staged.set_field(t.saved, f, .Set { values: move values }) }
 }
 
+priv fn record_field_delta(mut t: tagger.tag.Track, f: tagger.tag.FieldId, move after: Vec<str>, mut deltas: Vec<TrackFieldDelta>) {
+    let before = t.staged.effective_values(t.saved, f)
+    if before != after {
+        apply_effective_field(mut t, f, after.clone())
+        deltas.push(TrackFieldDelta { track_id: t.id, field: f, before: move before, after: move after })
+    }
+}
+
 priv fn apply_effective_art(mut t: tagger.tag.Track, store: ArtBlobStore, snap: ArtSnapshot) {
     match snap {
         .Absent => t.staged.set_art(t.saved, .RemoveFront)
-        .Blob { blob_id } => {
-            if blob_id < store.blobs.len() {
-                let b = store.blobs[blob_id]
-                t.staged.set_art(t.saved, .SetFront { mime: b.mime.clone(), data: b.data.clone(), width: b.width, height: b.height })
-            }
+        .Blob { blob_id } if blob_id < store.blobs.len() => {
+            let b = store.blobs[blob_id]
+            t.staged.set_art(t.saved, .SetFront { mime: b.mime.clone(), data: b.data.clone(), width: b.width, height: b.height })
         }
+        _ => ()
     }
 }
 
@@ -733,12 +527,7 @@ pub fn Workspace.stage_field_values(mut w: Workspace, target_ids: Vec<u64>, fiel
     let deltas: Vec<TrackFieldDelta> = []
     for tid in target_ids {
         let .Some(idx) = w.find_index(tid) else { continue }
-        if !w.tracks[idx].is_writable() { continue }
-        let before = w.tracks[idx].staged.effective_values(w.tracks[idx].saved, field)
-        if before != values {
-            apply_effective_field(mut w.tracks[idx], field, values.clone())
-            deltas.push(TrackFieldDelta { track_id: tid, field, before: move before, after: values.clone() })
-        }
+        if w.tracks[idx].is_writable() { record_field_delta(mut w.tracks[idx], field, values.clone(), mut deltas) }
     }
     if deltas.is_empty() { return false }
     w.push_cmd(label, move deltas, [])
@@ -790,11 +579,7 @@ pub fn Workspace.restore_field_individual(mut w: Workspace, field: tagger.tag.Fi
     for d in top.field_deltas {
         if d.field == field && w.selected_set.contains(d.track_id) {
             let .Some(idx) = w.find_index(d.track_id) else { continue }
-            let cur = w.tracks[idx].staged.effective_values(w.tracks[idx].saved, field)
-            if cur != d.before {
-                apply_effective_field(mut w.tracks[idx], field, d.before.clone())
-                deltas.push(TrackFieldDelta { track_id: d.track_id, field, before: move cur, after: d.before.clone() })
-            }
+            record_field_delta(mut w.tracks[idx], field, d.before.clone(), mut deltas)
         }
     }
     if deltas.is_empty() { return false }
@@ -866,33 +651,25 @@ priv fn Workspace.apply_cmd_deltas(mut w: Workspace, cmd: EditCommand, use_after
     }
 }
 
-pub fn Workspace.undo(mut w: Workspace) -> Option<str> {
-    let .Some(cmd) = w.undo_stack.try_pop() else { return .None }
-    w.apply_cmd_deltas(cmd, false)
+priv fn Workspace.step_history(mut w: Workspace, redo: bool) -> Option<str> {
+    let opt = if redo { w.redo_stack.try_pop() } else { w.undo_stack.try_pop() }
+    let .Some(cmd) = opt else { return .None }
+    w.apply_cmd_deltas(cmd, redo)
     let lbl = cmd.label.clone()
-    w.redo_stack.push(move cmd)
+    if redo { w.undo_stack.push(move cmd) } else { w.redo_stack.push(move cmd) }
     w.recompute_projection()
     .Some(move lbl)
 }
 
-pub fn Workspace.redo(mut w: Workspace) -> Option<str> {
-    let .Some(cmd) = w.redo_stack.try_pop() else { return .None }
-    w.apply_cmd_deltas(cmd, true)
-    let lbl = cmd.label.clone()
-    w.undo_stack.push(move cmd)
-    w.recompute_projection()
-    .Some(move lbl)
-}
+pub fn Workspace.undo(mut w: Workspace) -> Option<str> { w.step_history(false) }
+pub fn Workspace.redo(mut w: Workspace) -> Option<str> { w.step_history(true) }
 
 pub fn Workspace.estimate_art_impact_bytes(w: Workspace, target_ids: Vec<u64>, new_size: u64) -> i64 {
     let delta: i64 = 0
     for tid in target_ids {
         let .Some(idx) = w.find_index(tid) else { continue }
         if !w.tracks[idx].is_writable() { continue }
-        let old_sz = match front_art_meta(w.tracks[idx]) {
-            .Some(meta) => meta.0
-            .None => 0
-        }
+        let old_sz = match front_art_meta(w.tracks[idx]) { .Some(m) => m.0, .None => 0 }
         delta += new_size.to_i64() - old_sz.to_i64()
     }
     delta
@@ -929,85 +706,52 @@ pub fn Workspace.preview_auto_number(w: Workspace, start_at: u64, set_total: boo
     TransformPreview { label: "Auto-number tracks", rows: move rows, skipped_count: skipped }
 }
 
-pub fn Workspace.preview_trim(w: Workspace) -> TransformPreview {
-    let check_fields: [tagger.tag.FieldId; 7] = [.Title, .Artist, .Album, .AlbumArtist, .Genre, .Composer, .Grouping]
+priv fn preview_transform(w: Workspace, fields: [tagger.tag.FieldId], label: str, drop_empty: bool, xform: (str) -> str) -> TransformPreview {
     let rows: Vec<PreviewRow> = []
     let skipped: u64 = 0
     for tid in w.selected_ids {
         let .Some(idx) = w.find_index(tid) else { continue }
         let t = w.tracks[idx]
         if !t.is_writable() { skipped += 1; continue }
-        for f in check_fields {
+        for f in fields {
             let old_vals = t.staged.effective_values(t.saved, f)
             if old_vals.is_empty() { continue }
             let new_vals: Vec<str> = Vec.with_capacity(old_vals.len())
             let changed = false
             for v in old_vals {
-                let tv = v.trim()
-                if tv != v { changed = true }
-                if !tv.is_empty() { new_vals.push(move tv) }
+                let nv = xform(v)
+                if nv != v { changed = true }
+                if !drop_empty || !nv.is_empty() { new_vals.push(move nv) }
             }
             if changed {
                 rows.push(PreviewRow {
-                    track_id: tid,
-                    filename: t.filename.clone(),
-                    field: f,
-                    before: std.text.join(old_vals, "; "),
-                    after: std.text.join(new_vals, "; "),
-                    after_values: move new_vals,
+                    track_id: tid, filename: t.filename.clone(), field: f
+                    before: std.text.join(old_vals, "; "), after: std.text.join(new_vals, "; "), after_values: move new_vals
                 })
             }
         }
     }
-    TransformPreview { label: "Trim whitespace", rows: move rows, skipped_count: skipped }
+    TransformPreview { label: label.clone(), rows: move rows, skipped_count: skipped }
+}
+
+pub fn Workspace.preview_trim(w: Workspace) -> TransformPreview {
+    let fields: [tagger.tag.FieldId; 7] = [.Title, .Artist, .Album, .AlbumArtist, .Genre, .Composer, .Grouping]
+    preview_transform(w, fields, "Trim whitespace", true) { v => v.trim() }
 }
 
 pub fn to_title_case(s: str) -> str {
     let out = std.text.Builder.with_capacity(s.len())
     let cap_next = true
     for c in s.chars() {
-        if std.text.is_whitespace(c) || c == '-' || c == '(' || c == '[' || c == '/' {
-            out.push_char(c)
-            cap_next = true
-        } else if cap_next {
-            out.push_char(std.text.upper_char(c))
-            cap_next = false
-        } else {
-            out.push_char(std.text.lower_char(c))
-            cap_next = false
-        }
+        if std.text.is_whitespace(c) || c == '-' || c == '(' || c == '[' || c == '/' { out.push_char(c); cap_next = true }
+        else if cap_next { out.push_char(std.text.upper_char(c)); cap_next = false }
+        else { out.push_char(std.text.lower_char(c)); cap_next = false }
     }
     out.finish()
 }
 
 pub fn Workspace.preview_title_case(w: Workspace, field: tagger.tag.FieldId) -> TransformPreview {
-    let rows: Vec<PreviewRow> = []
-    let skipped: u64 = 0
-    for tid in w.selected_ids {
-        let .Some(idx) = w.find_index(tid) else { continue }
-        let t = w.tracks[idx]
-        if !t.is_writable() { skipped += 1; continue }
-        let old_vals = t.staged.effective_values(t.saved, field)
-        if old_vals.is_empty() { continue }
-        let new_vals: Vec<str> = Vec.with_capacity(old_vals.len())
-        let changed = false
-        for v in old_vals {
-            let nv = to_title_case(v)
-            if nv != v { changed = true }
-            new_vals.push(move nv)
-        }
-        if changed {
-            rows.push(PreviewRow {
-                track_id: tid,
-                filename: t.filename.clone(),
-                field,
-                before: std.text.join(old_vals, "; "),
-                after: std.text.join(new_vals, "; "),
-                after_values: move new_vals,
-            })
-        }
-    }
-    TransformPreview { label: "Title Case ${tagger.tag.field_label(field)}", rows: move rows, skipped_count: skipped }
+    preview_transform(w, [field], "Title Case ${tagger.tag.field_label(field)}", false) { v => to_title_case(v) }
 }
 
 pub fn Workspace.apply_preview(mut w: Workspace, preview: TransformPreview) -> u64 {
@@ -1015,20 +759,15 @@ pub fn Workspace.apply_preview(mut w: Workspace, preview: TransformPreview) -> u
     for r in preview.rows {
         let .Some(idx) = w.find_index(r.track_id) else { continue }
         if !w.tracks[idx].is_writable() { continue }
-        let before = w.tracks[idx].staged.effective_values(w.tracks[idx].saved, r.field)
-        let after: Vec<str> = if r.after_values.is_empty() && !r.after.is_empty() {
-            [r.after.clone()]
-        } else {
-            r.after_values.clone()
-        }
-        if before != after {
-            apply_effective_field(mut w.tracks[idx], r.field, after.clone())
-            deltas.push(TrackFieldDelta { track_id: r.track_id, field: r.field, before: move before, after: move after })
-        }
+        let after: Vec<str> = if r.after_values.is_empty() && !r.after.is_empty() { [r.after.clone()] } else { r.after_values.clone() }
+        record_field_delta(mut w.tracks[idx], r.field, move after, mut deltas)
     }
-    let applied = deltas.len()
-    if applied > 0 { w.push_cmd(preview.label, move deltas, []) }
-    applied
+    if !deltas.is_empty() { let n = deltas.len(); w.push_cmd(preview.label, move deltas, []); return n }
+    0
+}
+
+priv fn art_meta_desc(meta: Option<(u64, u32, u32)>, empty_label: str) -> str {
+    match meta { .Some(m) => "${m.1}×${m.2} (${tagger.tag.format_bytes_human(m.0)})", .None => empty_label.clone() }
 }
 
 pub fn Workspace.compute_pending_diff(w: Workspace) -> Vec<TrackDiff> {
@@ -1045,11 +784,10 @@ pub fn Workspace.compute_pending_diff(w: Workspace) -> Vec<TrackDiff> {
             let a_vals = t.staged.effective_values(t.saved, f)
             let is_rem = a_vals.is_empty()
             df.push(DiffFieldEntry {
-                field: f,
-                label: tagger.tag.field_label(f),
-                before: if b_vals.is_empty() { "Absent" } else { std.text.join(b_vals, "; ") },
-                after: if is_rem { "Remove" } else { std.text.join(a_vals, "; ") },
-                is_removal: is_rem,
+                field: f, label: tagger.tag.field_label(f)
+                before: if b_vals.is_empty() { "Absent" } else { std.text.join(b_vals, "; ") }
+                after: if is_rem { "Remove" } else { std.text.join(a_vals, "; ") }
+                is_removal: is_rem
             })
         }
         let art_entry: Option<DiffArtEntry> = if t.staged.is_art_modified(t.saved) {
@@ -1060,23 +798,9 @@ pub fn Workspace.compute_pending_diff(w: Workspace) -> Vec<TrackDiff> {
             let a_meta = front_art_meta(t)
             let b_sz = match b_meta { .Some(m) => m.0, .None => 0 }
             let a_sz = match a_meta { .Some(m) => m.0, .None => 0 }
-            .Some(DiffArtEntry {
-                before_desc: match b_meta { .Some(m) => "${m.1}×${m.2} (${tagger.tag.format_bytes_human(m.0)})", .None => "None" },
-                after_desc: match a_meta { .Some(m) => "${m.1}×${m.2} (${tagger.tag.format_bytes_human(m.0)})", .None => "Remove" },
-                byte_delta: a_sz.to_i64() - b_sz.to_i64(),
-                is_removal: a_meta.is_none(),
-            })
-        } else {
-            .None
-        }
-        out.push(TrackDiff {
-            track_id: t.id,
-            filename: t.filename.clone(),
-            parent_dir: t.parent_dir.clone(),
-            is_hidden: !vis_set.contains(t.id),
-            fields: move df,
-            art: move art_entry,
-        })
+            .Some(DiffArtEntry { before_desc: art_meta_desc(b_meta, "None"), after_desc: art_meta_desc(a_meta, "Remove"), byte_delta: a_sz.to_i64() - b_sz.to_i64(), is_removal: a_meta.is_none() })
+        } else { .None }
+        out.push(TrackDiff { track_id: t.id, filename: t.filename.clone(), parent_dir: t.parent_dir.clone(), is_hidden: !vis_set.contains(t.id), fields: move df, art: move art_entry })
     }
     move out
 }
@@ -1087,19 +811,14 @@ pub fn Workspace.suggest_values(w: Workspace, field: tagger.tag.FieldId, prefix:
     let p_lo = tagger.tag.ascii_lower(p_trim)
     let freq: Map<str, u64> = Map.new()
     for t in w.tracks {
-        let vs = t.staged.effective_values(t.saved, field)
-        for v in vs {
+        for v in t.staged.effective_values(t.saved, field) {
             let vlo = tagger.tag.ascii_lower(v)
-            if vlo != p_lo && vlo.starts_with(p_lo) {
-                let _ = freq.update_or_insert_str(v, { => 1 }, { mut c => c += 1 })
-            }
+            if vlo != p_lo && vlo.starts_with(p_lo) { let _ = freq.update_or_insert_str(v, { => 1 }, { mut c => c += 1 }) }
         }
     }
     let top: Vec<(str, u64, str)> = Vec.with_capacity(6)
     freq.for_each { k, c =>
-        top.insert_top_k((k.clone(), c, tagger.tag.ascii_lower(k)), 6) { a, b =>
-            a.1 > b.1 || (a.1 == b.1 && std.text.cmp(a.2, b.2) is .Less)
-        }
+        top.insert_top_k((k.clone(), c, tagger.tag.ascii_lower(k)), 6) { a, b => a.1 > b.1 || (a.1 == b.1 && std.text.cmp(a.2, b.2) is .Less) }
     }
     let out: Vec<str> = Vec.with_capacity(top.len())
     for item in top { out.push(item.0.clone()) }
@@ -1111,25 +830,12 @@ pub fn Workspace.save_all_modified(mut w: Workspace) -> BatchSaveReport needs { 
     for t in mut w.tracks {
         if !t.is_modified() { continue }
         match tagger.tag.save_track(t) {
-            .NoOp => {
-                t.staged.clear()
-                report.noop_count += 1
-            }
+            .NoOp => { t.staged.clear(); report.noop_count += 1 }
             .Saved { new_revision, new_saved } => {
-                t.revision = new_revision
-                t.saved = move new_saved
-                t.staged.clear()
-                t.status = .Ready
-                report.saved_count += 1
+                t.revision = new_revision; t.saved = move new_saved; t.staged.clear(); t.status = .Ready; report.saved_count += 1
             }
-            .ConflictExternal => {
-                t.status = .ExternallyModified
-                report.conflict_ids.push(t.id)
-            }
-            .Failed { reason } => {
-                t.status = .SaveFailed { detail: reason.clone() }
-                report.failed.push((t.id, t.filename.clone(), move reason))
-            }
+            .ConflictExternal => { t.status = .ExternallyModified; report.conflict_ids.push(t.id) }
+            .Failed { reason } => { t.status = .SaveFailed { detail: reason.clone() }; report.failed.push((t.id, t.filename.clone(), move reason)) }
         }
     }
     w.recompute_projection()
