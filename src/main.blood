@@ -19,10 +19,36 @@ pub fn main() -> u8 {
         defer runner.close()
         runner.set_quit_policy(.Ask)
 
+        let last_badge: i64 = -1i64
+        let win_polished: bool = false
+        let last_drag_cursor: bool = false
+
         while !state.should_quit {
-            let _ = runner.with_window(WinId.Main) { mut win =>
-                tagger.app.sync_cover_art_texture(mut state, mut win)
+            let mod_n = state.ws.modified_track_count()
+            if mod_n.to_i64() != last_badge {
+                last_badge = mod_n.to_i64()
+                let badge: Option<str> = if mod_n > 0u64 { .Some("${mod_n}") } else { .None }
+                match try ui.desktop.set_dock_badge(badge) { .Ok(_) | .Err(_) => () }
             }
+
+            let changed = false
+            let _ = runner.with_window(WinId.Main) { mut win =>
+                if !win_polished {
+                    win_polished = true
+                    let _ = win.font_features(ui.FACE_REGULAR, "tnum")
+                    let _ = win.font_features(ui.FACE_MEDIUM, "tnum")
+                }
+                if state.splitter_dragging != last_drag_cursor {
+                    last_drag_cursor = state.splitter_dragging
+                    let _ = win.set_cursor(if state.splitter_dragging { .ResizeEW } else { .Default })
+                }
+                if tagger.app.sync_cover_art_texture(mut state, mut win) { changed = true }
+                if std.mem.replace(mut state.pending_a11y, .None) is .Some(text) {
+                    if win.has_cap(ui.CAP_A11Y) { let _ = win.a11y_announce(text, true) }
+                }
+            }
+            if changed { runner.invalidate(WinId.Main) }
+
             let cont = runner.next(
                 mut state,
                 { s, mut sh =>
@@ -36,11 +62,11 @@ pub fn main() -> u8 {
                         motion: s.motion,
                         capacity: 4096u64,
                     }
-                    let mod_n = s.ws.modified_track_count()
+                    let mn = s.ws.modified_track_count()
                     let title = if s.ws.tracks.is_empty() {
                         "Audio Tagger"
-                    } else if mod_n > 0u64 {
-                        "Audio Tagger — ${mod_n} modified"
+                    } else if mn > 0u64 {
+                        "Audio Tagger — ${mn} modified"
                     } else {
                         "Audio Tagger — ${s.ws.tracks.len()} tracks"
                     }

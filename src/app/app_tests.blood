@@ -100,9 +100,7 @@ test "app: Cmd+S commits focused draft first, CloseRequested guards unsaved work
         assert s.ws.tracks.len() == 1u64
 
         // Simulate typing into Title draft WITHOUT blurring first
-        let tf = ui.TextField {}
-        tf.set("Night Train (Live)")
-        s.field_drafts.insert(.Title, move tf)
+        s.field_drafts.insert(.Title, "Night Train (Live)")
         s.active_draft_field = .Some(.Title)
         s.draft_frozen_targets = s.ws.selected_ids.clone()
         s.draft_dirty = true
@@ -132,16 +130,16 @@ test "app: Cmd+S commits focused draft first, CloseRequested guards unsaved work
     }
 }
 
-test "app: layout_lint finds zero overlaps or layout errors in Empty and Desktop frames" {
+test "app: layout_lint finds zero overlaps or layout errors across all primary surfaces" {
     provide { std.sys.MemFs, tagger.tag.CloudStatFsFallback, ui.desktop.Host.Memory } {
         let s = AppState.new()
         let scene = ui.Scene.open<Msg>(4096u64, 1180.0, 760.0)
         let shell = ui.FakeShell {}
         let text = ui.OutlineText {}
 
+        // 1. Empty (Dark)
         let _ = scene.step_outline_with(s, mut shell, text, draw)
-        let f_empty = ui.lint_layout(scene, ui.LayoutLintConfig { theme: .Dark })
-        assert f_empty.is_empty()
+        assert ui.lint_layout(scene, ui.LayoutLintConfig { theme: .Dark }).is_empty()
 
         std.sys.Fs.make_dir_all("/album")?
         std.sys.Fs.write("/album/01.flac", make_test_flac_bytes("Night Train", "A. Reed"))?
@@ -149,10 +147,121 @@ test "app: layout_lint finds zero overlaps or layout errors in Empty and Desktop
         let cmds = ui.Cmds.new<Msg>()
         reduce(mut s, .OpenPaths { paths: ["/album"] }, mut cmds)
 
+        // 2. Desktop Dark
         scene.invalidate()
         let _ = scene.step_outline_with(s, mut shell, text, draw)
-        let f_desk = ui.lint_layout(scene, ui.LayoutLintConfig { theme: .Dark })
-        assert f_desk.is_empty()
+        assert ui.lint_layout(scene, ui.LayoutLintConfig { theme: .Dark }).is_empty()
+
+        // 3. Desktop Light + Filter Popover
+        reduce(mut s, .ToggleTheme, mut cmds)
+        reduce(mut s, .ToggleFilterPopover, mut cmds)
+        scene.invalidate()
+        let _ = scene.step_outline_with(s, mut shell, text, draw)
+        assert ui.lint_layout(scene, ui.LayoutLintConfig { theme: .Light }).is_empty()
+        reduce(mut s, .ToggleFilterPopover, mut cmds)
+
+        // 4. Desktop Light (clean)
+        scene.invalidate()
+        let _ = scene.step_outline_with(s, mut shell, text, draw)
+        assert ui.lint_layout(scene, ui.LayoutLintConfig { theme: .Light }).is_empty()
+        reduce(mut s, .ToggleTheme, mut cmds)
+
+        // 5. Diff Drawer (with staged edit)
+        reduce(mut s, .SelectAllVisible, mut cmds)
+        reduce(mut s, .ExecutePaletteCmd { id: .AutoNumber }, mut cmds)
+        reduce(mut s, .ApplyTransformPreview, mut cmds)
+        reduce(mut s, .OpenDiffDrawer, mut cmds)
+        scene.invalidate()
+        let _ = scene.step_outline_with(s, mut shell, text, draw)
+        assert ui.lint_layout(scene, ui.LayoutLintConfig { theme: .Dark }).is_empty()
+        reduce(mut s, .CloseOverlays, mut cmds)
+
+        // 6. Command Palette
+        reduce(mut s, .OpenPalette, mut cmds)
+        scene.invalidate()
+        let _ = scene.step_outline_with(s, mut shell, text, draw)
+        assert ui.lint_layout(scene, ui.LayoutLintConfig { theme: .Dark }).is_empty()
+        reduce(mut s, .CloseOverlays, mut cmds)
+
+        // 7. Compact (720×520) Inspector Drawer with scroll container
+        let c_scene = ui.Scene.open<Msg>(4096u64, 720.0, 520.0)
+        reduce(mut s, .ViewportChanged { w: 720.0, h: 520.0 }, mut cmds)
+        assert s.is_compact()
+        s.inspector_collapsed = false
+        let _ = c_scene.step_outline_with(s, mut shell, text, draw)
+        assert ui.lint_layout(c_scene, ui.LayoutLintConfig { theme: .Dark }).is_empty()
+        let ci_key = title_input_key(true)
+        let di_key = title_input_key(false)
+        assert ci_key != di_key
+        assert c_scene.rect_of(ui.key("window_root").child("compact_insp").child("anchor").child("panel").child("ci_sc")).is_some()
+        assert c_scene.rect_of(ci_key).is_some()
+    }
+}
+
+test "app: sync_cover_art_texture returns true on upload and false on cached steady-state" {
+    provide { std.sys.MemFs, tagger.tag.CloudStatFsFallback, ui.WindowHost, ui.desktop.Host.Memory } {
+        let win = ui.Window.open(1180.0, 760.0, "Art Sync", .Dark, ui.SurfaceMode.Headless)
+        defer win.close()
+        let s = AppState.new()
+        std.sys.Fs.make_dir_all("/art")?
+        std.sys.Fs.write("/art/01.flac", make_test_flac_bytes("Cover Test", "Artist"))?
+        let cmds = ui.Cmds.new<Msg>()
+        reduce(mut s, .OpenPaths { paths: ["/art/01.flac"] }, mut cmds)
+
+        let png = make_sample_cover_png(0u64)
+        let tid = s.ws.tracks[0].id
+        assert s.ws.stage_front_art([tid], "image/png", move png, 64u32, 64u32)
+        s.sync_inspector_fields()
+
+        assert sync_cover_art_texture(mut s, mut win)
+        assert s.art_preview_id.is_some()
+        assert !sync_cover_art_texture(mut s, mut win)
+    }
+}
+
+test "app: PasteArtRequested falls back to clipboard_read_files when PNG slot is empty" {
+    provide { std.sys.MemFs, tagger.tag.CloudStatFsFallback, ui.desktop.Host.Memory } {
+        std.sys.Fs.make_dir_all("/paste")?
+        std.sys.Fs.write("/paste/01.flac", make_test_flac_bytes("Paste Track", "Artist"))?
+        std.sys.Fs.write("/paste/cover.png", make_sample_cover_png(1u64))?
+        ui.desktop.MemoryDesktopCtrl.set_clipboard_png(.None)
+        ui.desktop.MemoryDesktopCtrl.set_clipboard_files(["/paste/cover.png"])
+
+        let s = AppState.new()
+        let cmds = ui.Cmds.new<Msg>()
+        reduce(mut s, .OpenPaths { paths: ["/paste/01.flac"] }, mut cmds)
+        reduce(mut s, .PasteArtRequested, mut cmds)
+        assert s.ws.tracks[0].staged.effective_front_art_key(s.ws.tracks[0].saved).is_some()
+        assert s.pending_a11y.is_some()
+    }
+}
+
+test "app: FieldChanged + CommitField, ToggleMotion, and PlatformMetrics" {
+    provide { std.sys.MemFs, tagger.tag.CloudStatFsFallback, ui.desktop.Host.Memory } {
+        let pm = platform_metrics()
+        assert !pm.mod_prefix.is_empty() && !pm.file_manager.is_empty() && !pm.reveal_label.is_empty()
+
+        std.sys.Fs.make_dir_all("/m")?
+        std.sys.Fs.write("/m/01.flac", make_test_flac_bytes("Before", "Artist"))?
+        let s = AppState.new()
+        let cmds = ui.Cmds.new<Msg>()
+        reduce(mut s, .OpenPaths { paths: ["/m/01.flac"] }, mut cmds)
+
+        // FieldChanged buffers draft; CommitField commits it
+        reduce(mut s, .FieldChanged { field: .Title, text: "After" }, mut cmds)
+        assert s.draft_dirty
+        assert s.ws.modified_track_count() == 0u64
+        reduce(mut s, .CommitField { field: .Title }, mut cmds)
+        assert !s.draft_dirty
+        assert s.ws.modified_track_count() == 1u64
+        assert s.ws.tracks[0].staged.effective_first(s.ws.tracks[0].saved, .Title) == "After"
+
+        // ToggleMotion switches Full <-> Reduced
+        assert s.motion is .Full
+        reduce(mut s, .ExecutePaletteCmd { id: .ToggleMotion }, mut cmds)
+        assert s.motion is .Reduced
+        reduce(mut s, .ExecutePaletteCmd { id: .ToggleMotion }, mut cmds)
+        assert s.motion is .Full
     }
 }
 
@@ -213,7 +322,7 @@ test "app: render_metal_shot captures real Metal PNGs" {
         let _ = s.ws.stage_field_values([t0], .Date, ["2024-09-14"], "Edit Date")
         let _ = s.ws.stage_field_values([t0], .Genre, ["Jazz"], "Edit Genre")
         s.sync_inspector_fields()
-        sync_cover_art_texture(mut s, mut win)
+        let _ = sync_cover_art_texture(mut s, mut win)
 
         scene.invalidate()
         let k2 = scene.step_host_with(s, mut win, draw)
@@ -246,7 +355,7 @@ test "app: render_metal_shot captures real Metal PNGs" {
 
         // Multi-Select (3 tracks -> stacked cover cards + mixed field placeholders!)
         reduce(mut s, .SelectRow { track_id: s.ws.tracks[2].id, cmd: false, shift: true, double_click: false }, mut cmds)
-        sync_cover_art_texture(mut s, mut win)
+        let _ = sync_cover_art_texture(mut s, mut win)
         scene.invalidate()
         let k6 = scene.step_host_with(s, mut win, draw)
         let _ = win.present_offscreen(mut scene, k6, false)
@@ -256,7 +365,7 @@ test "app: render_metal_shot captures real Metal PNGs" {
         reduce(mut s, .SelectRow { track_id: t0, cmd: false, shift: false, double_click: false }, mut cmds)
         reduce(mut s, .ToggleTheme, mut cmds)
         let _ = win.set_theme(.Light)
-        sync_cover_art_texture(mut s, mut win)
+        let _ = sync_cover_art_texture(mut s, mut win)
         scene.invalidate()
         let k7 = scene.step_host_with(s, mut win, draw)
         let _ = win.present_offscreen(mut scene, k7, false)
@@ -383,7 +492,7 @@ test "app: rapid multi-wheel Scene input never cuts out, post-scroll click hits 
         let _ = scene.step_outline_with(s, mut shell, text, draw)
 
         // Corrupt cover art on row 0 is blacklisted on first sync; valid PNG on row 1 uploads cleanly
-        sync_cover_art_texture(mut s, mut win)
+        let _ = sync_cover_art_texture(mut s, mut win)
         assert s.failed_thumbs.len() == 1u64
         assert s.thumb_cache.len() == 1u64
 

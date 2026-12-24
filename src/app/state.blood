@@ -8,123 +8,71 @@ pub enum ExtraCol { Genre, Bpm, Key, Duration }
 
 @derive(Copy, Eq)
 pub enum PaletteCmdId {
-    AutoNumber
-    TrimWhitespace
-    TitleCaseTitle
-    FilterMissingArt
-    FilterMissingTags
-    FilterOversized
-    FilterCloudOnly
-    FilterModified
-    ClearFilters
-    ReviewDiff
-    SaveAll
-    ToggleInspector
-    ToggleColBpm
-    ToggleColKey
-    ToggleColGenre
-    ToggleColDuration
-    ToggleTheme
+    AutoNumber, TrimWhitespace, TitleCaseTitle
+    FilterMissingArt, FilterMissingTags, FilterOversized, FilterCloudOnly, FilterModified, ClearFilters
+    ReviewDiff, SaveAll, ToggleInspector
+    ToggleColBpm, ToggleColKey, ToggleColGenre, ToggleColDuration
+    ToggleTheme, ToggleMotion
 }
 
-pub struct PaletteCmd {
-    pub id: PaletteCmdId
-    pub name: str
-    pub scope: str
-    pub enabled: bool
+pub struct PaletteCmd { pub id: PaletteCmdId, pub name: str, pub scope: str, pub enabled: bool }
+
+pub struct PlatformMetrics {
+    pub tb_h: f32
+    pub lead_pad: f32
+    pub pop_top: f32
+    pub chrome_h: f32
+    pub mod_prefix: str
+    pub file_manager: str
+    pub reveal_label: str
+}
+
+pub fn platform_metrics() -> PlatformMetrics {
+    match std.os.target() {
+        .MacOs => PlatformMetrics { tb_h: 52.0, lead_pad: 82.0, pop_top: 56.0, chrome_h: 113.0, mod_prefix: "⌘", file_manager: "Finder", reveal_label: "Reveal in Finder" }
+        .Windows => PlatformMetrics { tb_h: 48.0, lead_pad: 12.0, pop_top: 52.0, chrome_h: 109.0, mod_prefix: "Ctrl+", file_manager: "Explorer", reveal_label: "Show in Explorer" }
+        _ => PlatformMetrics { tb_h: 48.0, lead_pad: 12.0, pop_top: 52.0, chrome_h: 109.0, mod_prefix: "Ctrl+", file_manager: "Files", reveal_label: "Show in Files" }
+    }
 }
 
 pub struct PendingArtConfirm {
-    pub target_ids: Vec<u64>
-    pub mime: str
-    pub data: Vec<u8>
-    pub width: u32
-    pub height: u32
-    pub net_delta_bytes: i64
-    pub warning_text: str
+    pub target_ids: Vec<u64>, pub mime: str, pub data: Vec<u8>
+    pub width: u32, pub height: u32, pub net_delta_bytes: i64, pub warning_text: str
 }
 
-pub struct ToastNotice {
-    pub id: u64
-    pub text: str
-    pub tone: ui.kit.ToastTone
-}
+pub struct ToastNotice { pub id: u64, pub text: str, pub tone: ui.kit.ToastTone }
 
 pub enum Msg {
-    Noop
     ViewportChanged { w: f32, h: f32 }
-    OpenRequested
-    OpenPaths { paths: Vec<str> }
-    DownloadCloudTrack { track_id: u64 }
-    FocusSearch
-    SearchChanged { change: ui.FieldChange }
-    ToggleFilterPopover
-    ToggleFilter { filter: tagger.ops.HealthFilter }
-    ClearFilters
-    ToggleActionsPopover
-    OpenPalette
-    CloseOverlays
-    PaletteChanged { change: ui.FieldChange }
-    PaletteMove { delta: i64 }
-    PaletteExecuteSelected
-    ExecutePaletteCmd { id: PaletteCmdId }
-    ToggleColumn { col: ExtraCol }
-    ToggleSort { col: tagger.ops.SortCol }
+    OpenRequested, OpenPaths { paths: Vec<str> }, DownloadCloudTrack { track_id: u64 }
+    FocusSearch, SearchChanged { text: str }
+    ToggleFilterPopover, ToggleFilter { filter: tagger.ops.HealthFilter }, ClearFilters
+    ToggleActionsPopover, OpenPalette, CloseOverlays
+    PaletteChanged { text: str }, PaletteMove { delta: i64 }, PaletteExecuteSelected, ExecutePaletteCmd { id: PaletteCmdId }
+    ToggleColumn { col: ExtraCol }, ToggleSort { col: tagger.ops.SortCol }
     SelectRow { track_id: u64, cmd: bool, shift: bool, double_click: bool }
     ClickTableAt { y: f32, cmd: bool, shift: bool, double_click: bool }
-    SelectAllVisible
-    MoveFocus { delta: i64, extend: bool }
-    NarrowToEditable
-    ScrollTable { dy: f32 }
-    WakeThumbs { seq: u64 }
-    SplitterDrag { ev: ui.DragEvent }
-    ToggleInspector
-    SelectTab { idx: u64 }
-    FieldChanged { field: tagger.tag.FieldId, change: ui.FieldChange }
-    CommitField { field: tagger.tag.FieldId }
-    CancelFieldDraft
-    MultilineFocus { field: tagger.tag.FieldId }
-    MultilineInsert { field: tagger.tag.FieldId, text: str }
-    MultilineBackspace { field: tagger.tag.FieldId }
+    SelectAllVisible, MoveFocus { delta: i64, extend: bool }, NarrowToEditable
+    ScrollTable { dy: f32 }, WakeThumbs { seq: u64 }, SplitterDrag { ev: ui.DragEvent }
+    ToggleInspector, SelectTab { idx: u64 }
+    FieldChanged { field: tagger.tag.FieldId, text: str }, CommitField { field: tagger.tag.FieldId }
+    MultilineFocus { field: tagger.tag.FieldId }, MultilineInsert { field: tagger.tag.FieldId, text: str }
+    MultilineCompose { field: tagger.tag.FieldId, text: str }, MultilineBackspace { field: tagger.tag.FieldId }
     MultilineBlur { field: tagger.tag.FieldId }
-    ClearFieldForAll { field: tagger.tag.FieldId }
-    RevertField { field: tagger.tag.FieldId }
-    RestoreFieldIndividual { field: tagger.tag.FieldId }
-    ApplySuggestion { field: tagger.tag.FieldId, value: str }
-    ToggleImagesList
-    ToggleExpandArtists
-    AddArtistChanged { change: ui.FieldChange }
-    AddArtistValue
-    RemoveArtistAt { index: u64 }
-    OpenArtLightbox
-    CloseArtLightbox
-    ChooseArtRequested
-    PasteArtRequested
-    ExportArtRequested
-    RemoveArtRequested
-    ConfirmLargeArt
-    CancelLargeArt
-    OpenDiffDrawer
-    RevertTrack { track_id: u64 }
-    RevertTrackField { track_id: u64, field: tagger.tag.FieldId }
-    RevertTrackArt { track_id: u64 }
-    RequestRevertAll
-    ConfirmRevertAll
-    CancelRevertAll
-    ApplyTransformPreview
-    CancelTransformPreview
-    Undo
-    Redo
-    SaveAll
-    RevealInFinder { path: str }
-    ToggleTheme
-    DismissToast { id: u64 }
-    OpenFailuresDialog
-    ReloadConflictTrack { track_id: u64 }
-    CloseRequested
-    ConfirmCloseSave
-    ConfirmCloseDiscard
-    CancelClose
+    ClearFieldForAll { field: tagger.tag.FieldId }, RevertField { field: tagger.tag.FieldId }
+    RestoreFieldIndividual { field: tagger.tag.FieldId }, ApplySuggestion { field: tagger.tag.FieldId, value: str }
+    ToggleImagesList, ToggleExpandArtists
+    AddArtistChanged { text: str }, AddArtistValue, RemoveArtistAt { index: u64 }
+    OpenArtLightbox, CloseArtLightbox
+    ChooseArtRequested, PasteArtRequested, PasteClipboardRequested, ExportArtRequested, RemoveArtRequested
+    ConfirmLargeArt, CancelLargeArt
+    OpenDiffDrawer, RevertTrack { track_id: u64 }, RevertTrackField { track_id: u64, field: tagger.tag.FieldId }
+    RevertTrackArt { track_id: u64 }, RequestRevertAll, ConfirmRevertAll, CancelRevertAll
+    ApplyTransformPreview, CancelTransformPreview
+    Undo, Redo, SaveAll, RevealInFinder { path: str }
+    ToggleTheme, ToggleMotion, DismissToast { id: u64 }
+    OpenFailuresDialog, ReloadConflictTrack { track_id: u64 }
+    CloseRequested, ConfirmCloseSave, ConfirmCloseDiscard, CancelClose
 }
 
 pub struct AppState {
@@ -133,6 +81,7 @@ pub struct AppState {
     pub viewport_h: f32 = 760.0
     pub inspector_w: f32 = 348.0
     pub drag_start_w: f32 = 348.0
+    pub splitter_dragging: bool = false
     pub inspector_collapsed: bool = false
     pub theme: ui.tokens.Theme = ui.tokens.Theme.Dark
     pub motion: ui.MotionPref = ui.MotionPref.Full
@@ -140,7 +89,6 @@ pub struct AppState {
     pub vlist: ui.VList = ui.VList.from(0u64, 0u64, [], [], 560.0, 76.0)
     pub vlist_view_h: f32 = 0.0
 
-    // Optional DJ / collector table columns
     pub show_col_genre: bool = false
     pub show_col_bpm: bool = false
     pub show_col_key: bool = false
@@ -157,12 +105,12 @@ pub struct AppState {
     pub thumb_wake_seq: u64 = 0u64
     pub thumb_wake_pending: bool = false
 
-    pub search_field: ui.TextField = ui.TextField {}
-    pub palette_field: ui.TextField = ui.TextField {}
+    pub palette_query: str = ""
     pub palette_idx: u64 = 0u64
-    pub add_artist_field: ui.TextField = ui.TextField {}
-    pub field_drafts: Map<tagger.tag.FieldId, ui.TextField> = Map.new()
+    pub add_artist_text: str = ""
+    pub field_drafts: Map<tagger.tag.FieldId, str> = Map.new()
     pub multiline_drafts: Map<tagger.tag.FieldId, str> = Map.new()
+    pub multiline_preedit: Option<(tagger.tag.FieldId, str)> = .None
     pub focused_multiline: Option<tagger.tag.FieldId> = .None
     pub active_draft_field: Option<tagger.tag.FieldId> = .None
     pub draft_frozen_targets: Vec<u64> = []
@@ -184,22 +132,32 @@ pub struct AppState {
     pub save_failures: Vec<(u64, str, str)> = []
     pub conflict_ids: Vec<u64> = []
     pub toast: Option<ToastNotice> = .None
+    pub pending_a11y: Option<str> = .None
     pub next_toast_id: u64 = 1u64
     pub should_quit: bool = false
 }
 
 pub const TABLE_ROW_H: f32 = 38.0
 
-pub fn AppState.new() -> AppState {
-    let s = AppState {}
-    s.refresh_after_ws()
-    move s
+pub fn AppState.new() -> AppState { let s = AppState {}; s.refresh_after_ws(); move s }
+pub fn AppState.is_compact(s: AppState) -> bool { s.viewport_w < 900.0 }
+pub fn art_fingerprint(pic: tagger.tag.Picture) -> str { tagger.tag.picture_fingerprint(pic) }
+
+pub fn list_host_key() -> ui.Id {
+    ui.key("window_root").child("app_root").child("workspace").child("table_pane").child("list_host")
 }
 
-pub fn AppState.is_compact(s: AppState) -> bool { s.viewport_w < 900.0 }
+pub fn title_input_key(compact: bool) -> ui.Id {
+    let insp = if compact {
+        ui.key("window_root").child("compact_insp").child("anchor").child("panel").child("ci_sc")
+    } else {
+        ui.key("window_root").child("app_root").child("workspace").child("inspector")
+    }
+    insp.child("insp_body").child("basic_fields").child("fld_Title").child("in_row").child("in")
+}
 
 priv fn table_view_h(viewport_h: f32) -> f32 {
-    let chrome: f32 = if std.os.target_os() == 1u8 { 113.0 } else { 109.0 }
+    let chrome = platform_metrics().chrome_h
     if viewport_h > chrome + 60.0 { viewport_h - chrome } else { 320.0 }
 }
 
@@ -207,6 +165,7 @@ pub fn AppState.push_toast(mut s: AppState, mut cmds: ui.Cmds<Msg>, text: str, t
     let id = s.next_toast_id
     s.next_toast_id += 1u64
     s.toast = .Some(ToastNotice { id, text: text.clone(), tone })
+    s.pending_a11y = .Some(text.clone())
     cmds.after(std.time.millis(2800i64), .DismissToast { id })
 }
 
@@ -218,10 +177,7 @@ pub fn AppState.rebuild_vlist(mut s: AppState) {
     let row_u = ui.engine.units(TABLE_ROW_H)
     let heights: Vec<i64> = Vec.with_capacity(n)
     let heads: Vec<bool> = Vec.with_capacity(n)
-    for _ in 0..n {
-        heights.push(row_u)
-        heads.push(false)
-    }
+    for _ in 0..n { heights.push(row_u); heads.push(false) }
     s.vlist = ui.VList.from(n, 0u64, heights, heads, view_h, TABLE_ROW_H * 3.0)
     s.vlist_view_h = view_h
     if n > 0u64 && prev_off > 0i64 { let _ = s.vlist.scroll_to(prev_off) }
@@ -229,48 +185,37 @@ pub fn AppState.rebuild_vlist(mut s: AppState) {
 
 priv fn AppState.ensure_focus_visible(mut s: AppState) {
     let .Some(fid) = s.ws.focus_id else { return }
-    let pos: Option<u64> = .None
-    for i in 0..s.ws.visible_ids.len() {
-        if s.ws.visible_ids[i] == fid { pos = .Some(i); break }
-    }
-    let .Some(row_i) = pos else { return }
+    let .Some(row_i) = s.ws.visible_ids.find_index { x => x == fid } else { return }
     let row_u = ui.engine.units(TABLE_ROW_H)
     let view_u = ui.engine.height_units(table_view_h(s.viewport_h))
     let row_top = row_i.to_i64() * row_u
     let row_bot = row_top + row_u
     let off = s.vlist.offset()
-    if row_top < off {
-        let _ = s.vlist.scroll_to(row_top)
-    } else if row_bot > off + view_u {
-        let _ = s.vlist.scroll_to(if row_bot > view_u { row_bot - view_u } else { 0i64 })
-    }
+    if row_top < off { let _ = s.vlist.scroll_to(row_top) }
+    else if row_bot > off + view_u { let _ = s.vlist.scroll_to(if row_bot > view_u { row_bot - view_u } else { 0i64 }) }
 }
 
-pub fn AppState.refresh_after_ws(mut s: AppState) {
-    s.sync_inspector_fields()
-    s.rebuild_vlist()
-}
+pub fn AppState.refresh_after_ws(mut s: AppState) { s.sync_inspector_fields(); s.rebuild_vlist() }
 
 priv fn AppState.clear_search_and_filters(mut s: AppState) {
-    s.search_field.set("")
-    s.ws.query = ""
-    s.ws.clear_filters()
-    s.filter_open = false
-    s.refresh_after_ws()
+    s.ws.query = ""; s.ws.clear_filters(); s.filter_open = false; s.refresh_after_ws()
 }
 
 priv fn AppState.toggle_filter_and_sync(mut s: AppState, f: tagger.ops.HealthFilter) {
-    s.ws.toggle_filter(f)
-    s.refresh_after_ws()
+    s.ws.toggle_filter(f); s.refresh_after_ws()
+}
+
+priv fn AppState.toggle_column(mut s: AppState, col: ExtraCol) {
+    match col {
+        .Genre => s.show_col_genre = !s.show_col_genre
+        .Bpm => s.show_col_bpm = !s.show_col_bpm
+        .Key => s.show_col_key = !s.show_col_key
+        .Duration => s.show_col_dur = !s.show_col_dur
+    }
 }
 
 priv fn AppState.open_preview(mut s: AppState, mut cmds: ui.Cmds<Msg>, move p: tagger.ops.TransformPreview, empty_msg: str) {
-    if p.rows.is_empty() { s.push_toast(mut cmds, empty_msg, .Info) }
-    else { s.active_preview = .Some(move p) }
-}
-
-pub fn art_fingerprint(pic: tagger.tag.Picture) -> str {
-    tagger.tag.picture_fingerprint(pic)
+    if p.rows.is_empty() { s.push_toast(mut cmds, empty_msg, .Info) } else { s.active_preview = .Some(move p) }
 }
 
 priv fn decode_and_upload(mut win: ui.Window, bytes: [u8], max_side: u32, max_bytes: u64) -> Option<ui.ImageId> needs { ui.WindowHost } {
@@ -280,71 +225,61 @@ priv fn decode_and_upload(mut win: ui.Window, bytes: [u8], max_side: u32, max_by
     if hdr.w == 0u32 || hdr.h == 0u32 || hdr.w > 6000u32 || hdr.h > 6000u32 { return .None }
     let .Ok(decoded) = try image.decode(bytes, caps) else { return .None }
     if decoded.w == 0u32 || decoded.h == 0u32 { return .None }
-    let (tw, th) = if decoded.w <= max_side && decoded.h <= max_side {
-        (decoded.w, decoded.h)
-    } else if decoded.w >= decoded.h {
-        let h2 = (decoded.h.to_u64() * max_side.to_u64() / decoded.w.to_u64()).to_u32()
-        (max_side, if h2 == 0u32 { 1u32 } else { h2 })
-    } else {
-        let w2 = (decoded.w.to_u64() * max_side.to_u64() / decoded.h.to_u64()).to_u32()
-        (if w2 == 0u32 { 1u32 } else { w2 }, max_side)
-    }
-    let img = if tw == decoded.w && th == decoded.h {
-        decoded
-    } else {
-        match try image.resize(decoded, tw, th) { .Ok(r) => r, .Err(_) => decoded }
-    }
+    let (tw, th) = if decoded.w <= max_side && decoded.h <= max_side { (decoded.w, decoded.h) }
+        else if decoded.w >= decoded.h { (max_side, std.num.max(1u32, (decoded.h.to_u64() * max_side.to_u64() / decoded.w.to_u64()).to_u32())) }
+        else { (std.num.max(1u32, (decoded.w.to_u64() * max_side.to_u64() / decoded.h.to_u64()).to_u32()), max_side) }
+    let img = if tw == decoded.w && th == decoded.h { decoded } else { match try image.resize(decoded, tw, th) { .Ok(r) => r, .Err(_) => decoded } }
     let id = win.upload_image(img.pixels.view_of(), img.w.to_u64(), img.h.to_u64())
     if id.is_none() { .None } else { .Some(id) }
 }
 
-priv fn ensure_thumb_uploaded(mut s: AppState, mut win: ui.Window, pic: tagger.tag.Picture) needs { ui.WindowHost } {
+priv fn ensure_thumb_uploaded(mut s: AppState, mut win: ui.Window, pic: tagger.tag.Picture) -> bool needs { ui.WindowHost } {
     let key = art_fingerprint(pic)
-    if s.thumb_cache.contains(key) || s.failed_thumbs.contains(key) { return }
+    if s.thumb_cache.contains(key) || s.failed_thumbs.contains(key) { return false }
     if s.thumb_order.len() >= 160u64 {
         let oldest = s.thumb_order[0].clone()
-        let next_ord: Vec<str> = Vec.with_capacity(s.thumb_order.len() - 1u64)
-        for k in 1..s.thumb_order.len() { next_ord.push(s.thumb_order[k].clone()) }
-        s.thumb_order = move next_ord
+        s.thumb_order = s.thumb_order.slice(1u64, s.thumb_order.len())
         if s.thumb_cache.lookup(oldest) is .Some(old_id) {
-            win.release_image(old_id)
-            let _ = s.thumb_cache.remove(oldest)
+            win.release_image(old_id); let _ = s.thumb_cache.remove(oldest)
         }
     }
     if decode_and_upload(mut win, pic.data.view_of(), 64u32, 6_291_456u64) is .Some(id) {
-        s.thumb_cache.insert(key.clone(), id)
-        s.thumb_order.push(move key)
-    } else {
-        let _ = s.failed_thumbs.insert(move key)
-    }
+        s.thumb_cache.insert(key.clone(), id); s.thumb_order.push(move key); true
+    } else { let _ = s.failed_thumbs.insert(move key); false }
 }
 
-priv fn maybe_upload_pic(mut s: AppState, mut win: ui.Window, pic_opt: Option<tagger.tag.Picture>, mut uploaded: u64) needs { ui.WindowHost } {
-    if uploaded >= 2u64 { return }
-    let .Some(pic) = pic_opt else { return }
-    let key = art_fingerprint(pic)
-    if !s.thumb_cache.contains(key) && !s.failed_thumbs.contains(key) {
-        ensure_thumb_uploaded(mut s, mut win, pic)
-        uploaded += 1u64
-    }
+priv fn try_upload_art_slot(
+    mut s: AppState,
+    mut win: ui.Window,
+    key_opt: Option<str>,
+    is_saved: bool,
+    t: tagger.tag.Track,
+    mut uploaded: u64,
+) -> bool needs { ui.WindowHost } {
+    if uploaded >= 2u64 { return false }
+    let .Some(key) = key_opt else { return false }
+    if s.thumb_cache.contains(key) || s.failed_thumbs.contains(key) { return false }
+    let pic_opt = if is_saved { t.saved.front_picture() } else { t.staged.effective_front_art(t.saved) }
+    let .Some(pic) = pic_opt else { return false }
+    uploaded += 1u64
+    ensure_thumb_uploaded(mut s, mut win, pic)
 }
 
-priv fn clear_preview_texture(mut s: AppState, mut win: ui.Window) needs { ui.WindowHost } {
-    if s.art_preview_id is .Some(old_id) {
-        win.release_image(old_id)
-        s.art_preview_id = .None
-    }
+priv fn clear_preview_texture(mut s: AppState, mut win: ui.Window) -> bool needs { ui.WindowHost } {
+    let had = s.art_preview_id.is_some()
+    if s.art_preview_id is .Some(old_id) { win.release_image(old_id); s.art_preview_id = .None }
     s.art_preview_key = ""
+    had
 }
 
 priv fn AppState.has_pending_visible_thumbs(s: AppState) -> bool {
     let at = s.vlist.shown()
-    let end = if at.end < s.ws.visible_ids.len() { at.end } else { s.ws.visible_ids.len() }
+    let end = std.num.min(at.end, s.ws.visible_ids.len())
     for i in at.first..end {
         let .Some(idx) = s.ws.find_index(s.ws.visible_ids[i]) else { continue }
         let t = s.ws.tracks[idx]
-        if t.staged.effective_front_art_key(t.saved) is .Some(key) {
-            if !s.thumb_cache.contains(key) && !s.failed_thumbs.contains(key) { return true }
+        if t.staged.effective_front_art_key(t.saved) is .Some(key) && !s.thumb_cache.contains(key) && !s.failed_thumbs.contains(key) {
+            return true
         }
     }
     false
@@ -358,95 +293,66 @@ priv fn AppState.schedule_thumb_wake(mut s: AppState, mut cmds: ui.Cmds<Msg>, de
 }
 
 /// Decodes and uploads active cover artwork (520px) and ONLY visible virtual-list row thumbnails.
-pub fn sync_cover_art_texture(mut s: AppState, mut win: ui.Window) needs { ui.WindowHost } {
+/// Returns `true` when any GPU texture changed so the caller invalidates the window for immediate display.
+pub fn sync_cover_art_texture(mut s: AppState, mut win: ui.Window) -> bool needs { ui.WindowHost } {
+    let changed = false
     match s.cached_art_agg {
         .Shared { pic, .. } => {
             let key = art_fingerprint(pic)
             if key != s.art_preview_key {
-                clear_preview_texture(mut s, mut win)
+                if clear_preview_texture(mut s, mut win) { changed = true }
                 s.art_preview_key = key.clone()
                 if !s.failed_thumbs.contains(key) {
                     s.art_preview_id = decode_and_upload(mut win, pic.data.view_of(), 520u32, 20_971_520u64)
-                    if s.art_preview_id.is_none() { let _ = s.failed_thumbs.insert(move key) }
+                    if s.art_preview_id.is_some() { changed = true } else { let _ = s.failed_thumbs.insert(move key) }
                 }
             }
         }
         .Mixed { sample, .. } => {
-            clear_preview_texture(mut s, mut win)
-            let lim = if sample.len() < 2u64 { sample.len() } else { 2u64 }
-            for i in 0..lim { ensure_thumb_uploaded(mut s, mut win, sample[i]) }
+            if clear_preview_texture(mut s, mut win) { changed = true }
+            for i in 0..std.num.min(sample.len(), 2u64) {
+                if ensure_thumb_uploaded(mut s, mut win, sample[i]) { changed = true }
+            }
         }
-        _ => clear_preview_texture(mut s, mut win)
+        _ => if clear_preview_texture(mut s, mut win) { changed = true }
     }
 
     // Never stall active trackpad/wheel scrolling with synchronous image decodes; WakeThumbs resumes when settled.
-    if s.scroll_cooldown > 0u8 { return }
+    if s.scroll_cooldown > 0u8 { return changed }
 
-    // Bounded thumbnail upload strictly for the currently realized VList slice (max 2 new decodes/frame).
-    // Uses zero-copy key lookup first so cached rows NEVER clone Picture bytes!
+    // Bounded thumbnail upload strictly for the realized VList slice (max 2 new decodes/frame, zero-copy key lookup).
     let uploaded: u64 = 0u64
     let at = s.vlist.shown()
-    let end = if at.end < s.ws.visible_ids.len() { at.end } else { s.ws.visible_ids.len() }
+    let end = std.num.min(at.end, s.ws.visible_ids.len())
     for i in at.first..end {
         if uploaded >= 2u64 { break }
         let .Some(idx) = s.ws.find_index(s.ws.visible_ids[i]) else { continue }
         let t = s.ws.tracks[idx]
-        if t.staged.effective_front_art_key(t.saved) is .Some(key) {
-            if !s.thumb_cache.contains(key) && !s.failed_thumbs.contains(key) {
-                maybe_upload_pic(mut s, mut win, t.staged.effective_front_art(t.saved), mut uploaded)
-            }
-        }
-        if s.diff_open && uploaded < 2u64 {
-            if t.saved.front_picture_key() is .Some(skey) {
-                if !s.thumb_cache.contains(skey) && !s.failed_thumbs.contains(skey) {
-                    maybe_upload_pic(mut s, mut win, t.saved.front_picture(), mut uploaded)
-                }
-            }
-        }
+        if try_upload_art_slot(mut s, mut win, t.staged.effective_front_art_key(t.saved), false, t, mut uploaded) { changed = true }
+        if s.diff_open && try_upload_art_slot(mut s, mut win, t.saved.front_picture_key(), true, t, mut uploaded) { changed = true }
     }
-    if s.diff_open && uploaded < 2u64 {
-        for i in 0..s.ws.tracks.len() {
+    if s.diff_open && uploaded < 2u64 && s.ws.modified_track_count() > 0u64 {
+        for t in s.ws.tracks {
             if uploaded >= 2u64 { break }
-            let t = s.ws.tracks[i]
             if !t.is_modified() { continue }
-            if t.staged.effective_front_art_key(t.saved) is .Some(key) {
-                if !s.thumb_cache.contains(key) && !s.failed_thumbs.contains(key) {
-                    maybe_upload_pic(mut s, mut win, t.staged.effective_front_art(t.saved), mut uploaded)
-                }
-            }
-            if uploaded < 2u64 {
-                if t.saved.front_picture_key() is .Some(skey) {
-                    if !s.thumb_cache.contains(skey) && !s.failed_thumbs.contains(skey) {
-                        maybe_upload_pic(mut s, mut win, t.saved.front_picture(), mut uploaded)
-                    }
-                }
-            }
+            if try_upload_art_slot(mut s, mut win, t.staged.effective_front_art_key(t.saved), false, t, mut uploaded) { changed = true }
+            if try_upload_art_slot(mut s, mut win, t.saved.front_picture_key(), true, t, mut uploaded) { changed = true }
         }
     }
+    changed
 }
 
 pub fn AppState.sync_inspector_fields(mut s: AppState) {
-    let fields = tagger.tag.all_fields()
-    let next_map: Map<tagger.tag.FieldId, ui.TextField> = Map.new()
+    let next_map: Map<tagger.tag.FieldId, str> = Map.new()
     let next_ml: Map<tagger.tag.FieldId, str> = Map.new()
-    for i in 0..fields.len() {
-        let f = fields[i]
-        let tf = ui.TextField {}
-        let ml_val = ""
-        if s.ws.aggregate_field(f) is .Shared { values, .. } && !values.is_empty() {
-            tf.set(values[0])
-            ml_val = values[0].clone()
-        }
-        next_map.insert(f, move tf)
-        if f == .Comment || f == .Lyrics { next_ml.insert(f, move ml_val) }
+    for f in tagger.tag.all_fields() {
+        let val = match s.ws.aggregate_field(f) { .Shared { values, .. } if !values.is_empty() => values[0].clone(), _ => "" }
+        next_map.insert(f, val.clone())
+        if f == .Comment || f == .Lyrics { next_ml.insert(f, move val) }
     }
-    s.field_drafts = move next_map
-    s.multiline_drafts = move next_ml
-    s.cached_art_agg = s.ws.aggregate_art()
-    s.focused_multiline = .None
-    s.active_draft_field = .None
-    s.draft_frozen_targets = s.ws.selected_ids.clone()
-    s.draft_dirty = false
+    s.field_drafts = move next_map; s.multiline_drafts = move next_ml; s.multiline_preedit = .None
+    s.cached_art_agg = s.ws.aggregate_art(); s.focused_multiline = .None; s.active_draft_field = .None
+    s.draft_frozen_targets = s.ws.selected_ids.clone(); s.draft_dirty = false
 }
 
 // Commit active focused draft strictly against frozen targets BEFORE Save, Filter, or selection change.
@@ -454,37 +360,26 @@ pub fn AppState.commit_active_draft(mut s: AppState) {
     if !s.draft_dirty { return }
     let .Some(fid) = s.active_draft_field else { s.draft_dirty = false; return }
     let text = if fid == .Comment || fid == .Lyrics {
+        if s.multiline_preedit is .Some((pf, ptxt)) && pf == fid && !ptxt.is_empty() { return }
         let .Some(v) = s.multiline_drafts.lookup(fid) else { return }
         v
     } else {
-        let .Some(tf) = s.field_drafts.lookup(fid) else { return }
-        if !tf.marked_line.is_empty() { return }
-        tf.value.clone()
+        let .Some(v) = s.field_drafts.lookup(fid) else { return }
+        v
     }
     let targets = s.draft_frozen_targets.clone()
-    s.draft_dirty = false
-    s.active_draft_field = .None
-    s.focused_multiline = .None
+    s.draft_dirty = false; s.active_draft_field = .None; s.focused_multiline = .None; s.multiline_preedit = .None
     if targets.is_empty() { return }
-
     let lbl = "Edit ${tagger.tag.field_label(fid)}"
     match s.ws.aggregate_field(fid) {
+        .Shared { values, .. } if text.is_empty() => { let _ = s.ws.stage_remove_field(targets, fid) }
         .Shared { values, .. } => {
-            if text.is_empty() {
-                let _ = s.ws.stage_remove_field(targets, fid)
-            } else {
-                let next_vals: Vec<str> = [move text]
-                if targets.len() == 1u64 && values.len() > 1u64 {
-                    for k in 1..values.len() { next_vals.push(values[k].clone()) }
-                }
-                let _ = s.ws.stage_field_values(targets, fid, move next_vals, lbl)
-            }
+            let next_vals: Vec<str> = [move text]
+            if targets.len() == 1u64 && values.len() > 1u64 { for k in 1..values.len() { next_vals.push(values[k].clone()) } }
+            let _ = s.ws.stage_field_values(targets, fid, move next_vals, lbl)
         }
-        _ => {
-            if !text.is_empty() {
-                let _ = s.ws.stage_field_values(targets, fid, [move text], lbl)
-            }
-        }
+        _ if !text.is_empty() => { let _ = s.ws.stage_field_values(targets, fid, [move text], lbl) }
+        _ => ()
     }
     s.refresh_after_ws()
 }
@@ -496,7 +391,8 @@ pub fn AppState.palette_commands(s: AppState) -> Vec<PaletteCmd> {
     let can_edit = elig.can_edit_all()
     let mod_n = s.ws.modified_track_count()
     let trim_n = s.ws.preview_trim().rows.len()
-    let is_mac = std.os.target_os() == 1u8
+    let mod_px = platform_metrics().mod_prefix
+    let is_mac = std.os.target() is .MacOs
     let edit_hint = "Select editable tracks"
     let all_cmds: Vec<PaletteCmd> = [
         PaletteCmd { id: .AutoNumber, name: "Auto-number tracks (1/N)", scope: if can_edit { "${elig.total} selected" } else { edit_hint.clone() }, enabled: can_edit },
@@ -509,50 +405,42 @@ pub fn AppState.palette_commands(s: AppState) -> Vec<PaletteCmd> {
         PaletteCmd { id: .FilterModified, name: "Filter: Modified", scope: "${s.ws.health.modified} tracks", enabled: true },
         PaletteCmd { id: .ClearFilters, name: "Clear all filters", scope: if s.ws.active_filters.is_empty() && s.ws.query.is_empty() { "None active" } else { "Reset view" }, enabled: !s.ws.active_filters.is_empty() || !s.ws.query.is_empty() },
         PaletteCmd { id: .ReviewDiff, name: "Review pending changes", scope: if mod_n > 0u64 { "${mod_n} files" } else { "No changes" }, enabled: mod_n > 0u64 },
-        PaletteCmd { id: .SaveAll, name: "Save all modified files", scope: if mod_n > 0u64 { "${mod_n} files · ${if is_mac { "⌘S" } else { "Ctrl+S" }}" } else { "Clean" }, enabled: mod_n > 0u64 },
+        PaletteCmd { id: .SaveAll, name: "Save all modified files", scope: if mod_n > 0u64 { "${mod_n} files · ${mod_px}S" } else { "Clean" }, enabled: mod_n > 0u64 },
         PaletteCmd { id: .ToggleColGenre, name: "Column: Genre", scope: col_scope(s.show_col_genre), enabled: true },
         PaletteCmd { id: .ToggleColBpm, name: "Column: BPM", scope: col_scope(s.show_col_bpm), enabled: true },
         PaletteCmd { id: .ToggleColKey, name: "Column: Key", scope: col_scope(s.show_col_key), enabled: true },
         PaletteCmd { id: .ToggleColDuration, name: "Column: Duration", scope: col_scope(s.show_col_dur), enabled: true },
         PaletteCmd { id: .ToggleInspector, name: "Toggle Inspector sidebar", scope: if is_mac { "⌘⌥I" } else { "Ctrl+Alt+I" }, enabled: true },
         PaletteCmd { id: .ToggleTheme, name: if s.theme is .Dark { "Switch to Light Mode" } else { "Switch to Dark Mode" }, scope: "Appearance", enabled: true },
+        PaletteCmd { id: .ToggleMotion, name: if s.motion is .Full { "Reduce Motion" } else { "Enable Full Motion" }, scope: if s.motion is .Full { "Full" } else { "Reduced" }, enabled: true },
     ]
-    let q = s.palette_field.value.trim()
+    let q = s.palette_query.trim()
     if q.is_empty() { return all_cmds }
     let m = fuzzy.Matcher.new(.Smart)
-    let qb = std.bytes.of_str(q)
-    let filtered: Vec<PaletteCmd> = []
-    for i in 0..all_cmds.len() {
-        let nb = std.bytes.of_str(all_cmds[i].name)
-        if m.score_only(qb.view_of(), nb.view_of()).is_some() { filtered.push(all_cmds[i].clone()) }
-    }
-    move filtered
+    all_cmds.retain { cmd => m.score_only(q, cmd.name).is_some() }
+    move all_cmds
+}
+
+priv fn is_image_path(path: str) -> bool {
+    let lp = tagger.tag.ascii_lower(path)
+    lp.ends_with(".png") || lp.ends_with(".jpg") || lp.ends_with(".jpeg")
+}
+
+priv fn first_image_path(paths: [str]) -> Option<str> {
+    for p in paths { if is_image_path(p) { return .Some(p.clone()) } }
+    .None
 }
 
 priv fn stage_or_warn_art(mut s: AppState, mut cmds: ui.Cmds<Msg>, mime: str, move data: Vec<u8>) {
-    if !s.ws.selection_eligibility().can_edit_all() {
-        s.push_toast(mut cmds, "Select editable files first", .Warning)
-        return
-    }
-    let dims = match image.probe(data.view_of(), image.Caps.default()) {
-        .Some(h) => (h.w, h.h)
-        .None => (0u32, 0u32)
-    }
+    if !s.ws.selection_eligibility().can_edit_all() { s.push_toast(mut cmds, "Select editable files first", .Warning); return }
+    let dims = match image.probe(data.view_of(), image.Caps.default()) { .Some(h) => (h.w, h.h), .None => (0u32, 0u32) }
     let targets = s.ws.selected_ids.clone()
     let delta = s.ws.estimate_art_impact_bytes(targets, data.len())
     let oversized = data.len() > 2_097_152u64 || dims.0 > 2000u32 || dims.1 > 2000u32
     if oversized && (targets.len() > 1u64 || delta > 20_971_520i64) {
         let each = tagger.tag.format_bytes_human(data.len())
         let added = tagger.tag.format_bytes_human(if delta > 0i64 { delta.to_u64() } else { 0u64 })
-        s.pending_art_confirm = .Some(PendingArtConfirm {
-            target_ids: move targets,
-            mime: mime.clone(),
-            data: move data,
-            width: dims.0,
-            height: dims.1,
-            net_delta_bytes: delta,
-            warning_text: "Adding this ${each} cover to ${targets.len()} tracks adds about ${added} total.",
-        })
+        s.pending_art_confirm = .Some(PendingArtConfirm { target_ids: move targets, mime: mime.clone(), data: move data, width: dims.0, height: dims.1, net_delta_bytes: delta, warning_text: "Adding this ${each} cover to ${targets.len()} tracks adds about ${added} total." })
         return
     }
     if s.ws.stage_front_art(targets.clone(), mime, move data, dims.0, dims.1) {
@@ -561,37 +449,52 @@ priv fn stage_or_warn_art(mut s: AppState, mut cmds: ui.Cmds<Msg>, mime: str, mo
     }
 }
 
+priv fn stage_image_file(mut s: AppState, mut cmds: ui.Cmds<Msg>, path: str) needs { std.sys.Fs } {
+    match try std.sys.Fs.read_regular_bounded(path, 33_554_432u64) {
+        .Ok(bytes) => stage_or_warn_art(mut s, mut cmds, if tagger.tag.ascii_lower(path).ends_with(".png") { "image/png" } else { "image/jpeg" }, bytes.into_vec())
+        .Err(_) => s.push_toast(mut cmds, "Could not read selected image", .Error)
+    }
+}
+
 priv fn pop_last_utf8_char(s: str) -> str {
     if s.is_empty() { "" } else { s[0..s.floor_char_boundary(s.len() - 1u64)].clone() }
 }
 
 priv fn AppState.set_multiline_draft(mut s: AppState, field: tagger.tag.FieldId, move next: str) {
-    s.multiline_drafts.insert(field, move next)
-    s.focused_multiline = .Some(field)
-    s.active_draft_field = .Some(field)
-    s.draft_frozen_targets = s.ws.selected_ids.clone()
-    s.draft_dirty = true
+    s.multiline_drafts.insert(field, move next); s.multiline_preedit = .None
+    s.focused_multiline = .Some(field); s.active_draft_field = .Some(field)
+    s.draft_frozen_targets = s.ws.selected_ids.clone(); s.draft_dirty = true
 }
 
-priv fn AppState.toggle_theme(mut s: AppState) {
-    s.theme = if s.theme is .Dark { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
+priv fn AppState.toggle_theme(mut s: AppState) { s.theme = if s.theme is .Dark { .Light } else { .Dark } }
+priv fn AppState.toggle_motion(mut s: AppState) { s.motion = if s.motion is .Full { .Reduced } else { .Full } }
+
+priv fn AppState.has_overlay(s: AppState) -> bool {
+    s.art_lightbox_open || s.pending_art_confirm.is_some() || s.active_preview.is_some()
+        || s.close_prompt_open || s.failures_open || s.palette_open || s.diff_open || s.filter_open || s.actions_open
+}
+
+priv fn AppState.save_and_record(mut s: AppState) -> (u64, u64) needs { std.sys.Fs, tagger.tag.CloudStat } {
+    s.commit_active_draft()
+    let rep = s.ws.save_all_modified()
+    s.save_failures = rep.failed
+    s.conflict_ids = rep.conflict_ids
+    (rep.saved_count, rep.noop_count)
+}
+
+priv fn AppState.open_paths_and_focus(mut s: AppState, mut cmds: ui.Cmds<Msg>, paths: Vec<str>) needs { std.sys.Fs, tagger.tag.CloudStat } {
+    let added = s.ws.open_paths(paths)
+    s.refresh_after_ws()
+    if s.has_pending_visible_thumbs() { s.schedule_thumb_wake(mut cmds, 24i64) }
+    if added > 0u64 { cmds.focus(list_host_key()); s.push_toast(mut cmds, "Opened ${added} audio track(s)", .Success) }
+    else { s.push_toast(mut cmds, "No new supported audio files found", .Info) }
 }
 
 priv fn AppState.select_row(mut s: AppState, mut cmds: ui.Cmds<Msg>, track_id: u64, cmd: bool, shift: bool, double_click: bool) {
-    s.commit_active_draft()
-    s.filter_open = false
-    s.actions_open = false
-    if cmd { s.ws.toggle_select(track_id) }
-    else if shift { s.ws.select_range_to(track_id) }
-    else { s.ws.select_single(track_id) }
-    s.show_images_list = false
-    s.expand_artists = false
-    s.sync_inspector_fields()
-    if double_click && !cmd && !shift {
-        s.tab = .Basic
-        s.inspector_collapsed = false
-        cmds.focus(ui.key("window_root").child("app_root").child("workspace").child("inspector").child("insp_body").child("basic_fields").child("fld_Title").child("in_row").child("in"))
-    }
+    s.commit_active_draft(); s.filter_open = false; s.actions_open = false
+    if cmd { s.ws.toggle_select(track_id) } else if shift { s.ws.select_range_to(track_id) } else { s.ws.select_single(track_id) }
+    s.show_images_list = false; s.expand_artists = false; s.sync_inspector_fields()
+    if double_click && !cmd && !shift { s.tab = .Basic; s.inspector_collapsed = false; cmds.focus(title_input_key(s.is_compact())) }
 }
 
 pub fn reduce(
@@ -600,78 +503,42 @@ pub fn reduce(
     mut cmds: ui.Cmds<Msg>,
 ) needs { std.sys.Fs, tagger.tag.CloudStat, ui.desktop.Host } {
     match move msg {
-        .Noop => ()
         .ViewportChanged { w, h } => {
-            s.viewport_w = w
-            s.viewport_h = h
-            s.rebuild_vlist()
+            s.viewport_w = w; s.viewport_h = h; s.rebuild_vlist()
             if s.has_pending_visible_thumbs() { s.schedule_thumb_wake(mut cmds, 24i64) }
         }
         .OpenRequested => {
-            s.commit_active_draft()
-            s.filter_open = false
-            s.actions_open = false
-            let opts = ui.desktop.OpenFileOptions {
-                title: .Some("Open Audio Files or Folder"),
-                can_choose_files: true,
-                can_choose_directories: true,
-                allows_multiple: true,
-            }
+            s.commit_active_draft(); s.filter_open = false; s.actions_open = false
+            let opts = ui.desktop.OpenFileOptions { title: .Some("Open Audio Files or Folder"), can_choose_files: true, can_choose_directories: true, allows_multiple: true }
             match try ui.desktop.open_files(opts) {
-                .Ok(.Some(paths)) => {
-                    let added = s.ws.open_paths(paths)
-                    s.refresh_after_ws()
-                    if s.has_pending_visible_thumbs() { s.schedule_thumb_wake(mut cmds, 24i64) }
-                    if added > 0u64 { s.push_toast(mut cmds, "Opened ${added} audio track(s)", .Success) }
-                    else { s.push_toast(mut cmds, "No new supported audio files found", .Info) }
-                }
+                .Ok(.Some(paths)) => s.open_paths_and_focus(mut cmds, paths)
                 .Ok(.None) => ()
                 .Err(_) => s.push_toast(mut cmds, "Could not show file picker", .Error)
             }
         }
-        .OpenPaths { paths } => {
-            s.commit_active_draft()
-            let added = s.ws.open_paths(paths)
-            s.refresh_after_ws()
-            if s.has_pending_visible_thumbs() { s.schedule_thumb_wake(mut cmds, 24i64) }
-            if added > 0u64 { s.push_toast(mut cmds, "Opened ${added} track(s)", .Success) }
-        }
+        .OpenPaths { paths } => { s.commit_active_draft(); s.open_paths_and_focus(mut cmds, paths) }
         .DownloadCloudTrack { track_id } => {
-            if s.ws.download_and_load(track_id) {
-                s.refresh_after_ws()
-                s.push_toast(mut cmds, "Downloaded and loaded cloud track", .Success)
-            } else {
-                s.push_toast(mut cmds, "File is still unavailable locally", .Warning)
-            }
+            if s.ws.download_and_load(track_id) { s.refresh_after_ws(); s.push_toast(mut cmds, "Downloaded and loaded cloud track", .Success) }
+            else { s.push_toast(mut cmds, "File is still unavailable locally", .Warning) }
         }
         .FocusSearch => {
-            s.commit_active_draft()
-            s.filter_open = false
-            s.actions_open = false
+            s.commit_active_draft(); s.filter_open = false; s.actions_open = false
             cmds.focus(ui.key("window_root").child("app_root").child("toolbar").child("search_well").child("search_input"))
         }
-        .SearchChanged { change } => {
-            s.commit_active_draft()
-            let _ = s.search_field.apply_change(change)
-            s.ws.set_query(s.search_field.value.clone())
-            s.refresh_after_ws()
-        }
+        .SearchChanged { text } => { s.commit_active_draft(); s.ws.set_query(move text); s.refresh_after_ws() }
         .ToggleFilterPopover => { s.commit_active_draft(); s.actions_open = false; s.filter_open = !s.filter_open }
         .ToggleFilter { filter } => { s.commit_active_draft(); s.toggle_filter_and_sync(filter) }
         .ClearFilters => { s.commit_active_draft(); s.clear_search_and_filters() }
         .ToggleActionsPopover => { s.commit_active_draft(); s.filter_open = false; s.actions_open = !s.actions_open }
         .OpenPalette => {
-            s.commit_active_draft()
-            s.filter_open = false
-            s.actions_open = false
-            s.palette_field.set("")
-            s.palette_idx = 0u64
-            s.palette_open = !s.palette_open
+            s.commit_active_draft(); s.filter_open = false; s.actions_open = false
+            s.palette_query = ""; s.palette_idx = 0u64; s.palette_open = !s.palette_open
             if s.palette_open {
                 cmds.focus(ui.key("window_root").child("cmd_palette").child("pos").child("row").child("panel").child("pal_hdr").child("pal_in"))
             }
         }
         .CloseOverlays => {
+            let had_ov = s.has_overlay()
             if s.art_lightbox_open { s.art_lightbox_open = false }
             else if s.pending_art_confirm.is_some() { s.pending_art_confirm = .None }
             else if s.active_preview.is_some() { s.active_preview = .None }
@@ -683,29 +550,21 @@ pub fn reduce(
             else if s.actions_open { s.actions_open = false }
             else if s.draft_dirty { s.sync_inspector_fields() }
             else if !s.ws.query.is_empty() || !s.ws.active_filters.is_empty() { s.clear_search_and_filters() }
+            if had_ov && !s.ws.tracks.is_empty() { cmds.focus(list_host_key()) }
         }
-        .PaletteChanged { change } => {
-            let is_commit = change.operation is .Commit
-            let _ = s.palette_field.apply_change(change)
-            s.palette_idx = 0u64
-            if is_commit { cmds.send(.PaletteExecuteSelected) }
-        }
+        .PaletteChanged { text } => { s.palette_query = move text; s.palette_idx = 0u64 }
         .PaletteMove { delta } => {
-            let list = s.palette_commands()
-            let lim = if list.len() < 8u64 { list.len() } else { 8u64 }
+            let lim = std.num.min(s.palette_commands().len(), 8u64)
             if lim == 0u64 { return }
             let next_i = s.palette_idx.to_i64() + delta
             s.palette_idx = if next_i < 0i64 { lim - 1u64 } else if next_i.to_u64() >= lim { 0u64 } else { next_i.to_u64() }
         }
         .PaletteExecuteSelected => {
             let list = s.palette_commands()
-            if s.palette_idx < list.len() && list[s.palette_idx].enabled {
-                cmds.send(.ExecutePaletteCmd { id: list[s.palette_idx].id })
-            }
+            if s.palette_idx < list.len() && list[s.palette_idx].enabled { cmds.send(.ExecutePaletteCmd { id: list[s.palette_idx].id }) }
         }
         .ExecutePaletteCmd { id } => {
-            s.palette_open = false
-            s.actions_open = false
+            s.palette_open = false; s.actions_open = false
             match id {
                 .AutoNumber => s.open_preview(mut cmds, s.ws.preview_auto_number(1u64, true), "No track numbers would change")
                 .TrimWhitespace => s.open_preview(mut cmds, s.ws.preview_trim(), "Selected fields have no extra whitespace")
@@ -719,142 +578,101 @@ pub fn reduce(
                 .ReviewDiff => { s.diff_open = true; s.confirm_revert_all = false }
                 .SaveAll => cmds.send(.SaveAll)
                 .ToggleInspector => s.inspector_collapsed = !s.inspector_collapsed
-                .ToggleColGenre => s.show_col_genre = !s.show_col_genre
-                .ToggleColBpm => s.show_col_bpm = !s.show_col_bpm
-                .ToggleColKey => s.show_col_key = !s.show_col_key
-                .ToggleColDuration => s.show_col_dur = !s.show_col_dur
+                .ToggleColGenre => s.toggle_column(.Genre)
+                .ToggleColBpm => s.toggle_column(.Bpm)
+                .ToggleColKey => s.toggle_column(.Key)
+                .ToggleColDuration => s.toggle_column(.Duration)
                 .ToggleTheme => s.toggle_theme()
+                .ToggleMotion => { s.toggle_motion(); s.push_toast(mut cmds, if s.motion is .Full { "Motion: Full" } else { "Motion: Reduced" }, .Info) }
             }
         }
-        .ToggleColumn { col } => match col {
-            .Genre => s.show_col_genre = !s.show_col_genre
-            .Bpm => s.show_col_bpm = !s.show_col_bpm
-            .Key => s.show_col_key = !s.show_col_key
-            .Duration => s.show_col_dur = !s.show_col_dur
-        }
+        .ToggleColumn { col } => s.toggle_column(col)
         .ToggleSort { col } => { s.commit_active_draft(); s.ws.toggle_sort(col); s.rebuild_vlist() }
-        .SelectRow { track_id, cmd, shift, double_click } => {
-            s.select_row(mut cmds, track_id, cmd, shift, double_click)
-        }
+        .SelectRow { track_id, cmd, shift, double_click } => s.select_row(mut cmds, track_id, cmd, shift, double_click)
         .ClickTableAt { y, cmd, shift, double_click } => {
             if !std.f32.is_finite(y) || y < 0.0 { return }
             let row_u = ui.engine.units(TABLE_ROW_H)
             let abs_u = s.vlist.offset() + ui.engine.units(y)
             if abs_u >= 0i64 && row_u > 0i64 {
                 let row_i = (abs_u / row_u).to_u64()
-                if row_i < s.ws.visible_ids.len() {
-                    s.select_row(mut cmds, s.ws.visible_ids[row_i], cmd, shift, double_click)
-                }
+                if row_i < s.ws.visible_ids.len() { s.select_row(mut cmds, s.ws.visible_ids[row_i], cmd, shift, double_click) }
             }
         }
         .SelectAllVisible => { s.commit_active_draft(); s.ws.select_all_visible(); s.sync_inspector_fields() }
-        .MoveFocus { delta, extend } => {
-            s.commit_active_draft()
-            s.ws.move_focus(delta, extend)
-            s.ensure_focus_visible()
-            s.sync_inspector_fields()
-        }
+        .MoveFocus { delta, extend } => { s.commit_active_draft(); s.ws.move_focus(delta, extend); s.ensure_focus_visible(); s.sync_inspector_fields() }
         .NarrowToEditable => { s.commit_active_draft(); s.ws.narrow_to_editable(); s.sync_inspector_fields() }
         .ScrollTable { dy } => {
             if !std.f32.is_finite(dy) || dy == 0.0 { return }
-            let _ = s.vlist.scroll_by(dy)
-            s.scroll_cooldown = 2u8
-            s.thumb_wake_seq += 1u64
+            let _ = s.vlist.scroll_by(dy); s.scroll_cooldown = 2u8; s.thumb_wake_seq += 1u64
             s.schedule_thumb_wake(mut cmds, 120i64)
         }
         .WakeThumbs { seq } => {
             s.thumb_wake_pending = false
-            if seq != s.thumb_wake_seq {
-                s.schedule_thumb_wake(mut cmds, 120i64)
-                return
-            }
+            if seq != s.thumb_wake_seq { s.schedule_thumb_wake(mut cmds, 120i64); return }
             s.scroll_cooldown = 0u8
-            if s.has_pending_visible_thumbs() {
-                s.schedule_thumb_wake(mut cmds, 24i64)
-            }
+            if s.has_pending_visible_thumbs() { s.schedule_thumb_wake(mut cmds, 24i64) }
         }
         .SplitterDrag { ev } => match ev.kind {
-            .Start => s.drag_start_w = s.inspector_w
-            .Move => {
-                let next = s.drag_start_w - (ev.x - ev.start_x)
-                s.inspector_w = if next < 304.0 { 304.0 } else if next > 460.0 { 460.0 } else { next }
-            }
-            _ => ()
+            .Start => { s.drag_start_w = s.inspector_w; s.splitter_dragging = true }
+            .Move => s.inspector_w = std.num.clamp(s.drag_start_w - (ev.x - ev.start_x), 304.0, 460.0)
+            _ => s.splitter_dragging = false
         }
         .ToggleInspector => { s.commit_active_draft(); s.inspector_collapsed = !s.inspector_collapsed }
-        .SelectTab { idx } => {
-            s.commit_active_draft()
-            s.tab = match idx { 0u64 => .Basic, 1u64 => .Extended, _ => .Details }
-        }
-        .FieldChanged { field, change } => {
+        .SelectTab { idx } => { s.commit_active_draft(); s.tab = match idx { 0u64 => .Basic, 1u64 => .Extended, _ => .Details } }
+        .FieldChanged { field, text } => {
             if !s.ws.selection_eligibility().can_edit_all() { return }
             if s.draft_dirty && s.active_draft_field != .Some(field) { s.commit_active_draft() }
-            let tf = s.field_drafts.lookup(field) ?? ui.TextField {}
-            let is_commit = change.operation is .Commit
-            let action = tf.apply_change(change)
-            s.field_drafts.insert(field, move tf)
-            s.active_draft_field = .Some(field)
-            s.draft_frozen_targets = s.ws.selected_ids.clone()
-            if action is .Changed || is_commit { s.draft_dirty = true }
-            if is_commit { s.commit_active_draft() }
+            s.field_drafts.insert(field, move text); s.active_draft_field = .Some(field)
+            s.draft_frozen_targets = s.ws.selected_ids.clone(); s.draft_dirty = true
         }
         .CommitField { field } => { if s.active_draft_field == .Some(field) { s.commit_active_draft() } }
-        .CancelFieldDraft => s.sync_inspector_fields()
         .MultilineFocus { field } => {
             if !s.ws.selection_eligibility().can_edit_all() { return }
             if s.draft_dirty && s.active_draft_field != .Some(field) { s.commit_active_draft() }
-            s.focused_multiline = .Some(field)
-            s.active_draft_field = .Some(field)
-            s.draft_frozen_targets = s.ws.selected_ids.clone()
+            s.focused_multiline = .Some(field); s.active_draft_field = .Some(field); s.draft_frozen_targets = s.ws.selected_ids.clone()
         }
         .MultilineInsert { field, text } => {
             if !s.ws.selection_eligibility().can_edit_all() { return }
             let cur = s.multiline_drafts.lookup(field) ?? ""
-            cur.push(text)
-            s.set_multiline_draft(field, move cur)
+            cur.push(text); s.set_multiline_draft(field, move cur)
+        }
+        .MultilineCompose { field, text } => {
+            if !s.ws.selection_eligibility().can_edit_all() { return }
+            s.multiline_preedit = if text.is_empty() { .None } else { .Some((field, move text)) }
+            s.focused_multiline = .Some(field); s.active_draft_field = .Some(field)
         }
         .MultilineBackspace { field } => {
             if !s.ws.selection_eligibility().can_edit_all() { return }
-            let cur = s.multiline_drafts.lookup(field) ?? ""
-            s.set_multiline_draft(field, pop_last_utf8_char(cur))
+            s.set_multiline_draft(field, pop_last_utf8_char(s.multiline_drafts.lookup(field) ?? ""))
         }
         .MultilineBlur { field } => {
+            s.multiline_preedit = .None
             if s.active_draft_field == .Some(field) { s.commit_active_draft() }
             if s.focused_multiline == .Some(field) { s.focused_multiline = .None }
         }
-        .ClearFieldForAll { field } => {
-            if !s.ws.selection_eligibility().can_edit_all() { return }
-            if s.ws.stage_remove_field(s.ws.selected_ids.clone(), field) { s.refresh_after_ws() }
-        }
-        .RevertField { field } => {
-            if s.ws.revert_field(s.ws.selected_ids.clone(), field) { s.refresh_after_ws() }
-        }
+        .ClearFieldForAll { field } => { if s.ws.selection_eligibility().can_edit_all() && s.ws.stage_remove_field(s.ws.selected_ids.clone(), field) { s.refresh_after_ws() } }
+        .RevertField { field } => { if s.ws.revert_field(s.ws.selected_ids.clone(), field) { s.refresh_after_ws() } }
         .RestoreFieldIndividual { field } => {
-            if s.ws.restore_field_individual(field) {
-                s.refresh_after_ws()
-                s.push_toast(mut cmds, "Restored individual ${tagger.tag.field_label(field)} values", .Info)
-            }
+            if s.ws.restore_field_individual(field) { s.refresh_after_ws(); s.push_toast(mut cmds, "Restored individual ${tagger.tag.field_label(field)} values", .Info) }
         }
         .ApplySuggestion { field, value } => {
-            if !s.ws.selection_eligibility().can_edit_all() { return }
-            if s.ws.stage_field_values(s.ws.selected_ids.clone(), field, [move value], "Set ${tagger.tag.field_label(field)}") {
+            if s.ws.selection_eligibility().can_edit_all() && s.ws.stage_field_values(s.ws.selected_ids.clone(), field, [move value], "Set ${tagger.tag.field_label(field)}") {
                 s.refresh_after_ws()
             }
         }
         .ToggleImagesList => s.show_images_list = !s.show_images_list
-        .ToggleExpandArtists => { s.commit_active_draft(); s.expand_artists = !s.expand_artists; s.add_artist_field.set("") }
-        .AddArtistChanged { change } => { let _ = s.add_artist_field.apply_change(change) }
+        .ToggleExpandArtists => { s.commit_active_draft(); s.expand_artists = !s.expand_artists; s.add_artist_text = "" }
+        .AddArtistChanged { text } => s.add_artist_text = move text
         .AddArtistValue => {
             if s.ws.selected_ids.len() != 1u64 { return }
-            let nv = s.add_artist_field.value.trim()
+            let nv = s.add_artist_text.trim()
             if nv.is_empty() { return }
             let tid = s.ws.selected_ids[0]
             if s.ws.find_index(tid) is .Some(idx) {
                 let cur = s.ws.tracks[idx].staged.effective_values(s.ws.tracks[idx].saved, .Artist)
                 cur.push(move nv)
                 let _ = s.ws.stage_field_values([tid], .Artist, move cur, "Add Artist")
-                s.add_artist_field.set("")
-                s.sync_inspector_fields()
+                s.add_artist_text = ""; s.sync_inspector_fields()
             }
         }
         .RemoveArtistAt { index } => {
@@ -862,9 +680,9 @@ pub fn reduce(
             let tid = s.ws.selected_ids[0]
             if s.ws.find_index(tid) is .Some(idx) {
                 let cur = s.ws.tracks[idx].staged.effective_values(s.ws.tracks[idx].saved, .Artist)
-                let next: Vec<str> = []
-                for i in 0..cur.len() { if i != index { next.push(cur[i].clone()) } }
-                let _ = s.ws.stage_field_values([tid], .Artist, move next, "Remove Artist")
+                let i: u64 = 0u64
+                cur.retain { _ => let keep = i != index; i += 1u64; keep }
+                let _ = s.ws.stage_field_values([tid], .Artist, move cur, "Remove Artist")
                 s.sync_inspector_fields()
             }
         }
@@ -872,45 +690,40 @@ pub fn reduce(
         .CloseArtLightbox => s.art_lightbox_open = false
         .ChooseArtRequested => {
             s.commit_active_draft()
-            let opts = ui.desktop.OpenFileOptions {
-                title: .Some("Choose Front Cover"),
-                can_choose_files: true,
-                can_choose_directories: false,
-                allows_multiple: false,
-                allowed_extensions: ["jpg", "jpeg", "png"],
-            }
-            if (try ui.desktop.open_files(opts)) is .Ok(.Some(paths)) && !paths.is_empty() {
-                let p = paths[0].clone()
-                match try std.sys.Fs.read_regular_bounded(p, 33_554_432u64) {
-                    .Ok(bytes) => {
-                        let mime = if tagger.tag.ascii_lower(p).ends_with(".png") { "image/png" } else { "image/jpeg" }
-                        stage_or_warn_art(mut s, mut cmds, mime, bytes.into_vec())
-                    }
-                    .Err(_) => s.push_toast(mut cmds, "Could not read selected image", .Error)
-                }
-            }
+            let opts = ui.desktop.OpenFileOptions { title: .Some("Choose Front Cover"), can_choose_files: true, can_choose_directories: false, allows_multiple: false, allowed_extensions: ["jpg", "jpeg", "png"] }
+            if (try ui.desktop.open_files(opts)) is .Ok(.Some(paths)) && !paths.is_empty() { stage_image_file(mut s, mut cmds, paths[0].clone()) }
         }
         .PasteArtRequested => {
             s.commit_active_draft()
             match try ui.desktop.clipboard_read_png() {
                 .Ok(.Some(png_bytes)) => stage_or_warn_art(mut s, mut cmds, "image/png", move png_bytes)
-                .Ok(.None) => s.push_toast(mut cmds, "No image on clipboard", .Info)
+                .Ok(.None) => {
+                    if (try ui.desktop.clipboard_read_files()) is .Ok(paths) && first_image_path(paths) is .Some(p) { stage_image_file(mut s, mut cmds, p) }
+                    else { s.push_toast(mut cmds, "No image on clipboard", .Info) }
+                }
                 .Err(_) => s.push_toast(mut cmds, "Could not read clipboard image", .Error)
             }
+        }
+        .PasteClipboardRequested => {
+            s.commit_active_draft()
+            let audio_paths: Vec<str> = []
+            let img_opt: Option<str> = .None
+            if (try ui.desktop.clipboard_read_files()) is .Ok(paths) {
+                for p in paths { if tagger.tag.is_supported_audio_path(p) { audio_paths.push(p.clone()) } }
+                if audio_paths.is_empty() { img_opt = first_image_path(paths) }
+            }
+            if !audio_paths.is_empty() { s.open_paths_and_focus(mut cmds, audio_paths) }
+            else if img_opt is .Some(p) { stage_image_file(mut s, mut cmds, p) }
+            else if (try ui.desktop.clipboard_read_png()) is .Ok(.Some(png_bytes)) { stage_or_warn_art(mut s, mut cmds, "image/png", move png_bytes) }
         }
         .ExportArtRequested => {
             if s.ws.selected_ids.len() != 1u64 { return }
             let .Some(idx) = s.ws.find_index(s.ws.selected_ids[0]) else { return }
             let .Some(pic) = s.ws.tracks[idx].staged.effective_front_art(s.ws.tracks[idx].saved) else {
-                s.push_toast(mut cmds, "Selected track has no embedded front cover", .Info)
-                return
+                s.push_toast(mut cmds, "Selected track has no embedded front cover", .Info); return
             }
             let ext = if pic.mime.contains("png") { "png" } else { "jpg" }
-            let opts = ui.desktop.SaveFileOptions {
-                title: .Some("Export Front Cover"),
-                default_name: .Some("cover.${ext}"),
-                allowed_extensions: [ext],
-            }
+            let opts = ui.desktop.SaveFileOptions { title: .Some("Export Front Cover"), default_name: .Some("cover.${ext}"), allowed_extensions: [ext] }
             if (try ui.desktop.save_file(opts)) is .Ok(.Some(dest)) {
                 match try std.sys.Fs.write(dest, pic.data) {
                     .Ok(_) => s.push_toast(mut cmds, "Exported original cover image", .Success)
@@ -931,26 +744,17 @@ pub fn reduce(
             if s.pending_art_confirm is .Some(c) {
                 let targets = c.target_ids.clone()
                 let _ = s.ws.stage_front_art(targets.clone(), c.mime.clone(), c.data.clone(), c.width, c.height)
-                s.pending_art_confirm = .None
-                s.cached_art_agg = s.ws.aggregate_art()
+                s.pending_art_confirm = .None; s.cached_art_agg = s.ws.aggregate_art()
                 s.push_toast(mut cmds, "Updated front cover on ${targets.len()} track(s)", .Info)
             }
         }
         .CancelLargeArt => s.pending_art_confirm = .None
-        .OpenDiffDrawer => {
-            s.commit_active_draft()
-            s.filter_open = false
-            s.actions_open = false
-            s.confirm_revert_all = false
-            s.diff_open = true
-        }
+        .OpenDiffDrawer => { s.commit_active_draft(); s.filter_open = false; s.actions_open = false; s.confirm_revert_all = false; s.diff_open = true }
         .RevertTrack { track_id } => { if s.ws.revert_tracks([track_id]) { s.refresh_after_ws() } }
         .RevertTrackField { track_id, field } => { if s.ws.revert_field([track_id], field) { s.refresh_after_ws() } }
         .RevertTrackArt { track_id } => {
             if s.ws.find_index(track_id) is .Some(idx) {
-                s.ws.tracks[idx].staged.art = .Keep
-                s.ws.recompute_projection()
-                s.refresh_after_ws()
+                s.ws.tracks[idx].staged.art = .Keep; s.ws.recompute_projection(); s.refresh_after_ws()
             }
         }
         .RequestRevertAll => s.confirm_revert_all = true
@@ -958,88 +762,58 @@ pub fn reduce(
         .ConfirmRevertAll => {
             s.confirm_revert_all = false
             let mod_ids: Vec<u64> = []
-            for i in 0..s.ws.tracks.len() {
-                if s.ws.tracks[i].is_modified() { mod_ids.push(s.ws.tracks[i].id) }
-            }
-            if s.ws.revert_tracks(mod_ids) {
-                s.refresh_after_ws()
-                s.push_toast(mut cmds, "All pending edits reverted · Undo available", .Info)
-            }
+            for t in s.ws.tracks { if t.is_modified() { mod_ids.push(t.id) } }
+            if s.ws.revert_tracks(mod_ids) { s.refresh_after_ws(); s.push_toast(mut cmds, "All pending edits reverted · Undo available", .Info) }
         }
         .ApplyTransformPreview => {
             if s.active_preview is .Some(p) {
                 let lbl = p.label.clone()
                 let n = s.ws.apply_preview(p.clone())
-                s.active_preview = .None
-                s.refresh_after_ws()
+                s.active_preview = .None; s.refresh_after_ws()
                 s.push_toast(mut cmds, "${lbl}: staged ${n} change(s) · Undo available", .Success)
             }
         }
         .CancelTransformPreview => s.active_preview = .None
-        .Undo => {
-            s.commit_active_draft()
-            if s.ws.undo() is .Some(lbl) { s.refresh_after_ws(); s.push_toast(mut cmds, "Undid ${lbl}", .Info) }
-        }
-        .Redo => {
-            s.commit_active_draft()
-            if s.ws.redo() is .Some(lbl) { s.refresh_after_ws(); s.push_toast(mut cmds, "Redid ${lbl}", .Info) }
-        }
+        .Undo => { s.commit_active_draft(); if s.ws.undo() is .Some(lbl) { s.refresh_after_ws(); s.push_toast(mut cmds, "Undid ${lbl}", .Info) } }
+        .Redo => { s.commit_active_draft(); if s.ws.redo() is .Some(lbl) { s.refresh_after_ws(); s.push_toast(mut cmds, "Redid ${lbl}", .Info) } }
         .SaveAll => {
-            s.commit_active_draft()
-            let rep = s.ws.save_all_modified()
-            s.save_failures = rep.failed
-            s.conflict_ids = rep.conflict_ids
+            let (saved_n, noop_n) = s.save_and_record()
             s.refresh_after_ws()
             if !s.save_failures.is_empty() || !s.conflict_ids.is_empty() {
                 s.failures_open = true
-                s.push_toast(mut cmds, "Saved ${rep.saved_count} · ${s.conflict_ids.len()} conflict · ${s.save_failures.len()} failed", .Warning)
-            } else if rep.saved_count > 0u64 {
-                s.diff_open = false
-                s.confirm_revert_all = false
-                s.push_toast(mut cmds, "Saved ${rep.saved_count} file(s) · Undo available", .Success)
-            } else if rep.noop_count > 0u64 {
+                s.push_toast(mut cmds, "Saved ${saved_n} · ${s.conflict_ids.len()} conflict · ${s.save_failures.len()} failed", .Warning)
+            } else if saved_n > 0u64 {
+                s.diff_open = false; s.confirm_revert_all = false
+                s.push_toast(mut cmds, "Saved ${saved_n} file(s) · Undo available", .Success)
+            } else if noop_n > 0u64 {
                 s.push_toast(mut cmds, "No effective changes · zero files written", .Info)
             }
         }
         .RevealInFinder { path } => {
-            if (try ui.desktop.reveal_file(path)) is .Err(_) {
-                s.push_toast(mut cmds, "Could not reveal file in Finder", .Error)
-            }
+            if (try ui.desktop.reveal_file(path)) is .Err(_) { s.push_toast(mut cmds, "Could not open in ${platform_metrics().file_manager}", .Error) }
         }
         .ToggleTheme => s.toggle_theme()
+        .ToggleMotion => s.toggle_motion()
         .DismissToast { id } => { if s.toast is .Some(t) && t.id == id { s.toast = .None } }
         .OpenFailuresDialog => s.failures_open = true
         .ReloadConflictTrack { track_id } => {
             if s.ws.find_index(track_id) is .Some(idx) {
-                let p = s.ws.tracks[idx].path.clone()
-                s.ws.tracks[idx] = tagger.tag.load_track(track_id, p, false)
-                let next_c: Vec<u64> = []
-                for i in 0..s.conflict_ids.len() {
-                    if s.conflict_ids[i] != track_id { next_c.push(s.conflict_ids[i]) }
-                }
-                s.conflict_ids = move next_c
-                s.ws.recompute_projection()
-                s.refresh_after_ws()
+                s.ws.tracks[idx] = tagger.tag.load_track(track_id, s.ws.tracks[idx].path.clone(), false)
+                s.conflict_ids.retain { id => id != track_id }
+                s.ws.recompute_projection(); s.refresh_after_ws()
                 s.push_toast(mut cmds, "Reloaded file from disk", .Info)
             }
         }
         .CloseRequested => {
             s.commit_active_draft()
-            if s.ws.modified_track_count() > 0u64 { s.close_prompt_open = true }
-            else { s.should_quit = true; cmds.quit() }
+            if s.ws.modified_track_count() > 0u64 { s.close_prompt_open = true } else { s.should_quit = true; cmds.quit() }
         }
         .ConfirmCloseSave => {
-            s.commit_active_draft()
-            let rep = s.ws.save_all_modified()
-            s.save_failures = rep.failed
-            s.conflict_ids = rep.conflict_ids
+            let _ = s.save_and_record()
             s.close_prompt_open = false
             if s.save_failures.is_empty() && s.conflict_ids.is_empty() && s.ws.modified_track_count() == 0u64 {
-                s.should_quit = true
-                cmds.quit()
-            } else {
-                s.failures_open = true
-            }
+                s.should_quit = true; cmds.quit()
+            } else { s.failures_open = true }
         }
         .ConfirmCloseDiscard => { s.close_prompt_open = false; s.should_quit = true; cmds.quit() }
         .CancelClose => s.close_prompt_open = false
