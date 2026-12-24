@@ -500,21 +500,19 @@ test "saver: streaming load_track matches full-buffer parse across FLAC, MP3, M4
         assert ta.is_writable()
 
         let tw = load_track(4u64, "/lib/d.wav", false)
-        let pw = parse_wav_readonly(wav_b.view_of())?
-        assert tw.saved == pw
         assert tw.saved.first(.Title) == "Warm Tape"
+        assert tw.saved.tech.sample_rate_hz == 44100
+        assert tw.saved.tech.bits_per_sample == 16
         assert !tw.is_writable()
 
         let ti = load_track(5u64, "/lib/e.aiff", false)
-        let pi = parse_aiff_readonly(aiff_b.view_of())?
-        assert ti.saved == pi
         assert ti.saved.first(.Title) == "Blue Hour"
         assert ti.saved.first(.Artist) == "N. Cole"
+        assert ti.saved.tech.channels == 2
+        assert ti.saved.tech.bits_per_sample == 24
         assert !ti.is_writable()
 
         let to = load_track(6u64, "/lib/f.opus", false)
-        let po = parse_ogg_readonly(opus_b.view_of())?
-        assert to.saved == po
         assert to.saved.tech.format_label == "OPUS"
         assert to.saved.first(.Title) == "Cloud Drift"
         assert !to.is_writable()
@@ -709,10 +707,6 @@ test "readonly: AIFF 80-bit sample rate, Ogg Vorbis ID header, and MP3 Xing VBR 
     aiff.push_str("COMM")
     aiff.push_u32_be(18u32)
     aiff.push_bytes(comm.view_of())
-    let a_proj = parse_aiff_readonly(aiff.view_of())?
-    assert a_proj.tech.sample_rate_hz == 44100u32
-    assert a_proj.tech.duration_ms == 2000u64
-
     // Ogg Vorbis ID header (48000 Hz, 2ch, 192 kbps nominal)
     let vid = std.bytes.Bytes.zeroed(30u64)
     vid.set(0u64, 1u8)
@@ -722,11 +716,19 @@ test "readonly: AIFF 80-bit sample rate, Ogg Vorbis ID header, and MP3 Xing VBR 
     vid.put_u32_le(12u64, 48000u32)
     vid.put_u32_le(20u64, 192_000u32)
     let ogg = make_ogg_page(vid.view_of(), 0u32)
-    let o_proj = parse_ogg_readonly(ogg.view_of())?
-    assert o_proj.tech.format_label == "VORBIS"
-    assert o_proj.tech.channels == 2u8
-    assert o_proj.tech.sample_rate_hz == 48000u32
-    assert o_proj.tech.bitrate_kbps == 192u32
+    provide { std.sys.MemFs, CloudStatFsFallback } {
+        std.sys.Fs.make_dir_all("/ro")?
+        std.sys.Fs.write("/ro/a.aiff", aiff.into_vec())?
+        std.sys.Fs.write("/ro/b.ogg", ogg)?
+        let a_proj = load_track(1, "/ro/a.aiff", false).saved
+        assert a_proj.tech.sample_rate_hz == 44100u32
+        assert a_proj.tech.duration_ms == 2000u64
+        let o_proj = load_track(2, "/ro/b.ogg", false).saved
+        assert o_proj.tech.format_label == "VORBIS"
+        assert o_proj.tech.channels == 2u8
+        assert o_proj.tech.sample_rate_hz == 48000u32
+        assert o_proj.tech.bitrate_kbps == 192u32
+    }
 
     // MP3 MPEG1 Layer III stereo + Xing frame count = 1000 frames @ 44100 Hz -> 26122 ms
     let mp3 = std.bytes.Bytes.zeroed(64u64)

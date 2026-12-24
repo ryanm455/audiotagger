@@ -1,14 +1,9 @@
 namespace tagger.tag
 
 @derive(Eq)
-pub enum SaveOutcome {
-    NoOp
-    Saved { new_revision: FileRevision, new_saved: MetadataProjection }
-    ConflictExternal
-    Failed { reason: str }
-}
+pub enum SaveOutcome { NoOp, Saved { new_revision: FileRevision, new_saved: MetadataProjection }, ConflictExternal, Failed { reason: str } }
 
-priv fn make_status_track(
+priv fn make_track(
     id: u64, move path: str, move filename: str, move parent_dir: str,
     format: AudioFormat, move cap: WriteCap, move status: FileStatus,
     revision: FileRevision, move saved: MetadataProjection,
@@ -16,27 +11,9 @@ priv fn make_status_track(
     Track { id, path: move path, filename: move filename, parent_dir: move parent_dir, format, cap: move cap, status: move status, revision, saved: move saved }
 }
 
-priv fn track_from_pair(
-    id: u64, move path: str, move filename: str, move parent_dir: str,
-    fmt: AudioFormat, rev: FileRevision, move pair: (MetadataProjection, WriteCap),
-) -> Track {
-    let status = match pair.1 {
-        .ReadWrite => FileStatus.Ready
-        .ReadOnly { reason } => FileStatus.ReadOnly { reason: reason.clone() }
-    }
-    make_status_track(id, move path, move filename, move parent_dir, fmt, move pair.1, status, rev, move pair.0)
-}
-
-priv fn track_from_tag_err(
-    id: u64, move path: str, move filename: str, move parent_dir: str,
-    fmt: AudioFormat, rev: FileRevision, move err: TagError,
-) -> Track {
-    match err {
-        .Malformed { detail } =>
-            make_status_track(id, move path, move filename, move parent_dir, fmt, .ReadOnly { reason: detail.clone() }, .Malformed { detail: move detail }, rev, MetadataProjection {})
-        .Unsupported { detail } =>
-            make_status_track(id, move path, move filename, move parent_dir, fmt, .ReadOnly { reason: detail.clone() }, .Unsupported { detail: move detail }, rev, MetadataProjection {})
-    }
+priv fn track_from_pair(id: u64, move p: str, move fnm: str, move pd: str, fmt: AudioFormat, rev: FileRevision, move pair: (MetadataProjection, WriteCap)) -> Track {
+    let status = match pair.1 { .ReadWrite => FileStatus.Ready, .ReadOnly { reason } => FileStatus.ReadOnly { reason: reason.clone() } }
+    make_track(id, move p, move fnm, move pd, fmt, move pair.1, status, rev, move pair.0)
 }
 
 priv fn parse_track_fd(fd: std.os.Fd, fmt: AudioFormat, file_size: u64) -> (MetadataProjection, WriteCap) needs { std.sys.Fs } fails { TagError, std.sys.IoError } {
@@ -52,35 +29,31 @@ priv fn parse_track_fd(fd: std.os.Fd, fmt: AudioFormat, file_size: u64) -> (Meta
 }
 
 priv fn latest_rev(path: str, fallback: FileRevision) -> FileRevision needs { CloudStat } {
-    match try CloudStat.probe(path) { .Ok(p) => p.revision, .Err(_) => fallback }
+    (try CloudStat.probe(path)).ok().map { move p => p.revision } ?? fallback
 }
 
-priv fn access_denied(id: u64, move path: str, move filename: str, move parent_dir: str, fmt: AudioFormat, rev: FileRevision, move detail: str) -> Track {
-    make_status_track(id, move path, move filename, move parent_dir, fmt, .ReadOnly { reason: "Could not read file" }, .AccessDenied { detail: move detail }, rev, MetadataProjection {})
+priv fn err_track(id: u64, move p: str, move fnm: str, move pd: str, fmt: AudioFormat, rev: FileRevision, move reason: str, move status: FileStatus) -> Track {
+    make_track(id, move p, move fnm, move pd, fmt, .ReadOnly { reason: move reason }, move status, rev, MetadataProjection {})
 }
 
 pub fn load_track(id: u64, path: str, allow_cloud_download: bool) -> Track needs { std.sys.Fs, CloudStat } {
-    let filename = path_filename(path)
-    let parent_dir = path_parent(path)
-    let fmt = format_from_extension(path)
-
-    // Step 1: Metadata-only probe FIRST — never open dataless/cloud files!
+    let (filename, parent_dir, fmt) = (path_filename(path), path_parent(path), format_from_extension(path))
+    // Step 1: Metadata-only probe first — never open dataless/cloud files!
     let probe = match try CloudStat.probe(path) {
         .Ok(p) => p
-        .Err(e) => return access_denied(id, path.clone(), move filename, move parent_dir, fmt, FileRevision {}, "Could not inspect ${e.path}")
+        .Err(e) => return err_track(id, path.clone(), move filename, move parent_dir, fmt, FileRevision {}, "Could not read file", .AccessDenied { detail: "Could not inspect ${e.path}" })
     }
     if probe.should_withhold_read() && !allow_cloud_download {
-        return make_status_track(
+        return make_track(
             id, path.clone(), move filename, move parent_dir, fmt,
             .ReadOnly { reason: "Stored in cloud — download first" }, .CloudOnly { size_bytes: probe.size },
             probe.revision, MetadataProjection { tech: TechInfo { format_label: format_short_label(fmt), file_size: probe.size } },
         )
     }
-
     // Step 2: Open non-blocking and read ONLY metadata headers/boxes via pread!
     let fd = match try std.sys.Fs.open(path, .ReadNonBlock) {
         .Ok(f) => f
-        .Err(_) => return access_denied(id, path.clone(), move filename, move parent_dir, fmt, probe.revision, "Read error")
+        .Err(_) => return err_track(id, path.clone(), move filename, move parent_dir, fmt, probe.revision, "Could not read file", .AccessDenied { detail: "Read error" })
     }
     defer std.sys.Fs.close_quiet(move fd)
     try {
@@ -89,36 +62,28 @@ pub fn load_track(id: u64, path: str, allow_cloud_download: bool) -> Track needs
         let pair = parse_track_fd(fd, fmt, s.len)?
         track_from_pair(id, path.clone(), filename.clone(), parent_dir.clone(), fmt, latest_rev(path, probe.revision), move pair)
     } catch {
-        std.sys.IoError { .. } => access_denied(id, path.clone(), filename.clone(), parent_dir.clone(), fmt, latest_rev(path, probe.revision), "Read error")
-        TagError.Malformed { detail } => track_from_tag_err(id, path.clone(), filename.clone(), parent_dir.clone(), fmt, latest_rev(path, probe.revision), .Malformed { detail })
-        TagError.Unsupported { detail } => track_from_tag_err(id, path.clone(), filename.clone(), parent_dir.clone(), fmt, latest_rev(path, probe.revision), .Unsupported { detail })
+        std.sys.IoError { .. } => err_track(id, path.clone(), filename.clone(), parent_dir.clone(), fmt, latest_rev(path, probe.revision), "Could not read file", .AccessDenied { detail: "Read error" })
+        TagError.Malformed { detail } => err_track(id, path.clone(), filename.clone(), parent_dir.clone(), fmt, latest_rev(path, probe.revision), detail.clone(), .Malformed { detail })
+        TagError.Unsupported { detail } => err_track(id, path.clone(), filename.clone(), parent_dir.clone(), fmt, latest_rev(path, probe.revision), detail.clone(), .Unsupported { detail })
     }
 }
 
 priv fn patch_format_bytes(fmt: AudioFormat, raw: [u8], saved: MetadataProjection, staged: StagedEdits) -> Vec<u8> fails { TagError } {
     match fmt {
-        .Flac => patch_flac(raw, staged)?
-        .Mp3 => patch_mp3(raw, saved, staged)?
-        .M4a => patch_m4a(raw, saved, staged)?
+        .Flac => patch_flac(raw, staged)?, .Mp3 => patch_mp3(raw, saved, staged)?, .M4a => patch_m4a(raw, saved, staged)?
         _ => fail .Unsupported { detail: "Writing this format is not supported yet" }
     }
 }
 
 priv fn validate_reparse(fmt: AudioFormat, patched: [u8]) -> MetadataProjection fails { TagError } {
     match fmt {
-        .Flac => parse_flac(patched)?
-        .Mp3 => parse_mp3(patched)?
-        .M4a => parse_m4a(patched)?.0
+        .Flac => parse_flac(patched)?, .Mp3 => parse_mp3(patched)?, .M4a => parse_m4a(patched)?.0
         _ => fail .Unsupported { detail: "Unsupported format for validation" }
     }
 }
 
 priv fn remove_temp_quiet(path: str) needs { std.sys.Fs } {
-    // Best-effort temp cleanup: file may already have been renamed or never created.
-    match try std.sys.Fs.remove(path) {
-        .Ok(_) => ()
-        .Err(_) => ()
-    }
+    match try std.sys.Fs.remove(path) { .Ok(_) => (), .Err(_) => () }
 }
 
 @derive(Copy)
@@ -134,40 +99,27 @@ priv fn write_sync_temp(tmp_path: str, data: [u8]) needs { std.sys.Fs } fails { 
 
 // 10-step Safe Save Pipeline (AGENTS.md §6.3 + DESIGN.md §6)
 pub fn save_track(track: Track) -> SaveOutcome needs { std.sys.Fs, CloudStat } {
-    // 1. No-op check -> ZERO disk writes!
+    // 1. No-op -> zero disk writes. 2. Capability check.
     if track.staged.is_effective_noop(track.saved) { return .NoOp }
-
-    // 2. Capability check
     if track.cap is .ReadOnly { reason } { return .Failed { reason: reason.clone() } }
-
     // 3. Identity, external modification, cloud, symlink & hard-link checks
-    let pre_probe = match try CloudStat.probe(track.path) {
-        .Ok(p) => p
-        .Err(_) => return .Failed { reason: "Target file is no longer accessible" }
-    }
+    let .Ok(pre_probe) = (try CloudStat.probe(track.path)) else { return .Failed { reason: "Target file is no longer accessible" } }
     if pre_probe.should_withhold_read() { return .Failed { reason: "File is stored in the cloud — download before saving" } }
     if pre_probe.is_symlink { return .Failed { reason: "Refusing to overwrite symbolic link" } }
-    if pre_probe.nlink > 1u64 { return .Failed { reason: "Refusing to break hard-linked file (nlink > 1)" } }
+    if pre_probe.nlink > 1 { return .Failed { reason: "Refusing to break hard-linked file (nlink > 1)" } }
     if !revision_matches(track.revision, pre_probe.revision) { return .ConflictExternal }
-
-    // 4. Read source container bytes without following a final-component symlink (closes TOCTOU)
-    let orig_bytes = match try std.sys.Fs.read_regular_bounded_nofollow(track.path, 536_870_912u64) {
-        .Ok(b) => b.into_vec()
-        .Err(_) => return .Failed { reason: "Failed to read source file" }
-    }
-
+    // 4. Read source container without following a final-component symlink (closes TOCTOU)
+    let .Ok(orig_bytes) = (try std.sys.Fs.read_regular_bounded_nofollow(track.path, 536_870_912)) else { return .Failed { reason: "Failed to read source file" } }
     // 5. Selective non-destructive patch
     let patched = match try patch_format_bytes(track.format, orig_bytes.view_of(), track.saved, track.staged) {
         .Ok(v) => move v
         .Err(TagError.Malformed { detail }) | .Err(TagError.Unsupported { detail }) => return .Failed { reason: detail }
     }
-
-    // 6. Reparse & validate patched output BEFORE touching disk target
+    // 6. Reparse & validate patched output before touching disk target
     let validated_saved = match try validate_reparse(track.format, patched.view_of()) {
         .Ok(p) => move p
         .Err(TagError.Malformed { detail }) | .Err(TagError.Unsupported { detail }) => return .Failed { reason: "Validation failed: ${detail}" }
     }
-
     // 7. Create exclusive sibling temp file, write & sync
     let seed = std.sys.Fs.temp_seed(track.filename)
     let tmp_path = std.path.join(track.parent_dir, ".tagger.tmp.${seed.0}.${seed.1}.${track.filename}")
@@ -177,31 +129,21 @@ pub fn save_track(track: Track) -> SaveOutcome needs { std.sys.Fs, CloudStat } {
         .Err(.Write) => return .Failed { reason: "Failed writing temp file (disk full or permission denied)" }
         .Err(.Sync) => return .Failed { reason: "Failed syncing temp file to disk" }
     }
-
     // 8. Recheck external modification right before atomic commit
-    let pre_commit = match try CloudStat.probe(track.path) {
-        .Ok(p) => p
-        .Err(_) => {
-            remove_temp_quiet(tmp_path)
-            return .Failed { reason: "Target file disappeared before commit" }
-        }
+    let .Ok(pre_commit) = (try CloudStat.probe(track.path)) else {
+        remove_temp_quiet(tmp_path)
+        return .Failed { reason: "Target file disappeared before commit" }
     }
     if !revision_matches(track.revision, pre_commit.revision) {
         remove_temp_quiet(tmp_path)
         return .ConflictExternal
     }
-
-    // 9. Atomic replace into original path (preserves exact filename!) + best-effort parent dir sync
+    // 9. Atomic replace preserving exact filename + best-effort parent dir fsync
     if (try std.sys.Fs.rename(tmp_path, track.path)).is_err() {
         remove_temp_quiet(tmp_path)
         return .Failed { reason: "Atomic replace failed (refusing unsafe in-place fallback)" }
     }
-    // Best-effort parent dir fsync for crash durability; rename already committed atomically.
-    match try std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(track.parent_dir)) {
-        .Ok(_) => ()
-        .Err(_) => ()
-    }
-
+    match try std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(track.parent_dir)) { .Ok(_) => (), .Err(_) => () }
     // 10. Read committed revision & return clean saved projection
     .Saved { new_revision: latest_rev(track.path, track.revision), new_saved: move validated_saved }
 }
