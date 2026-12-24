@@ -178,3 +178,95 @@ test "ops: 2,500-track stress test (add, index, merge sort, filter, select, aggr
     w.set_query("Song 99")
     assert w.visible_ids.len() > 0u64 && w.visible_ids.len() < 200u64
 }
+
+test "ops: multi-value Trim and Title Case preserve all repeated values" {
+    let w = Workspace.new()
+    let t = dummy_track(0, "duet.flac", "  café über études  ", "  a. reed  ", "  live session  ", "1", true)
+    t.saved.fields.insert(.Artist, ["  a. reed  ", "m. vance  "])
+    let _ = w.add_track(move t)
+    w.recompute_projection()
+    w.select_all_visible()
+
+    let trim_p = w.preview_trim()
+    assert trim_p.rows.len() == 3
+    assert w.apply_preview(trim_p) == 3
+    assert w.tracks[0].staged.effective_values(w.tracks[0].saved, .Artist) == ["a. reed", "m. vance"]
+    assert w.tracks[0].staged.effective_first(w.tracks[0].saved, .Title) == "café über études"
+
+    let tc_artist = w.preview_title_case(.Artist)
+    assert tc_artist.rows.len() == 1
+    assert tc_artist.rows[0].after == "A. Reed; M. Vance"
+    assert w.apply_preview(tc_artist) == 1
+    assert w.tracks[0].staged.effective_values(w.tracks[0].saved, .Artist) == ["A. Reed", "M. Vance"]
+
+    assert w.undo().is_some()
+    assert w.tracks[0].staged.effective_values(w.tracks[0].saved, .Artist) == ["a. reed", "m. vance"]
+}
+
+test "ops: Unicode to_title_case handles accented scripts and preserves combining marks" {
+    assert to_title_case("café über études") == "Café Über Études"
+    assert to_title_case("москва - париж") == "Москва - Париж"
+    assert to_title_case("e\u{0301}tudes (nocturne/op.9)") == "E\u{0301}tudes (Nocturne/Op.9)"
+    assert to_title_case("ALREADY UPPER") == "Already Upper"
+}
+
+test "ops: ArtBlobStore O(1) dedup distinguishes same-size same-endpoints blobs and deduplicates matches" {
+    let store = ArtBlobStore {}
+    let a: Vec<u8> = [0xFF, 0xD8, 0xAA, 0x01, 0x02, 0xD9]
+    let b: Vec<u8> = [0xFF, 0xD8, 0xBB, 0x01, 0x02, 0xD9]
+    let a_dup: Vec<u8> = [0xFF, 0xD8, 0xAA, 0x01, 0x02, 0xD9]
+
+    let id_a = store.intern("image/jpeg", move a, 500, 500)
+    let id_b = store.intern("image/jpeg", move b, 500, 500)
+    let id_a2 = store.intern("image/jpeg", move a_dup, 500, 500)
+    let id_png = store.intern("image/png", [0xFF, 0xD8, 0xAA, 0x01, 0x02, 0xD9], 500, 500)
+
+    assert id_a == 0
+    assert id_b == 1
+    assert id_a2 == id_a
+    assert id_png == 2
+    assert store.blobs.len() == 3
+
+    // Aggregate art deduplicates matching covers and separates distinct ones
+    let w = Workspace.new()
+    let t1 = dummy_track(0, "1.flac", "One", "A", "Alb", "1", true)
+    let t2 = dummy_track(0, "2.flac", "Two", "A", "Alb", "2", true)
+    let t3 = dummy_track(0, "3.flac", "Three", "A", "Alb", "3", true)
+    t1.saved.pictures.push(tagger.tag.Picture { role: .FrontCover, mime: "image/jpeg", data: [0xFF, 0xD8, 0xAA, 0x01, 0x02, 0xD9], width: 500, height: 500 })
+    t2.saved.pictures.push(tagger.tag.Picture { role: .FrontCover, mime: "image/jpeg", data: [0xFF, 0xD8, 0xAA, 0x01, 0x02, 0xD9], width: 500, height: 500 })
+    t3.saved.pictures.push(tagger.tag.Picture { role: .FrontCover, mime: "image/jpeg", data: [0xFF, 0xD8, 0xBB, 0x01, 0x02, 0xD9], width: 500, height: 500 })
+    let _ = w.add_track(move t1)
+    let _ = w.add_track(move t2)
+    let _ = w.add_track(move t3)
+    w.recompute_projection()
+    w.select_all_visible()
+    match w.aggregate_art() {
+        .Mixed { with_art, distinct, without_art, .. } => {
+            assert with_art == 3
+            assert distinct == 2
+            assert without_art == 0
+        }
+        _ => assert false
+    }
+}
+
+test "ops: open_paths uses walk_dir deterministically and skips hidden segments and symlinks" {
+    provide { std.sys.MemFs, tagger.tag.CloudStatFsFallback } {
+        std.sys.Fs.make_dir_all("/music/sub") catch { std.sys.IoError { .. } => assert false }
+        std.sys.Fs.make_dir_all("/music/.hidden") catch { std.sys.IoError { .. } => assert false }
+        std.sys.Fs.write("/music/a.flac", [0]) catch { std.sys.IoError { .. } => assert false }
+        std.sys.Fs.write("/music/sub/b.flac", [0]) catch { std.sys.IoError { .. } => assert false }
+        std.sys.Fs.write("/music/.dot.flac", [0]) catch { std.sys.IoError { .. } => assert false }
+        std.sys.Fs.write("/music/.hidden/c.flac", [0]) catch { std.sys.IoError { .. } => assert false }
+        std.sys.Fs.write("/music/note.txt", [0]) catch { std.sys.IoError { .. } => assert false }
+
+        let w = Workspace.new()
+        let added = w.open_paths(["/music"])
+        assert added == 2
+        assert w.has_path("/music/a.flac")
+        assert w.has_path("/music/sub/b.flac")
+        assert !w.has_path("/music/.dot.flac")
+        assert !w.has_path("/music/.hidden/c.flac")
+        assert !w.has_path("/music/note.txt")
+    }
+}
